@@ -464,6 +464,8 @@ class DriverCursor:
 
     def fetchone(self) -> tuple[Any, ...] | None:
         if not self.name:
+            if "obj_description" in self.conn.commands[-1]:
+                return (self.conn.table_comment,)
             return self.conn.identity
         self.conn.fetches += 1
         return next(self.conn.rows, None)
@@ -473,6 +475,7 @@ class Driver:
     def __init__(self, rows: tuple[tuple[Any, ...], ...] = ()) -> None:
         self.info = Info()
         self.autocommit = False
+        self.table_comment: str | None = None
         self.identity = ("warehouse_ro", "warehouse_ro", "warehouse")
         self.rows = iter(rows)
         self.started = Event()

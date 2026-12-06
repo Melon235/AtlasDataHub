@@ -22,6 +22,7 @@ from services.control_plane.schemas.contracts import (
     FrozenContractModel,
     SqlDecisionOutcome,
 )
+from services.control_plane.schemas.physical_names import SHADOW_LIVE_PREFIX
 
 
 class WarehouseExecutionError(RuntimeError):
@@ -177,8 +178,14 @@ async def settle(task: asyncio.Task[T]) -> None:
 class PostgresWarehouseReadOnlyExecutor:
     """The factory transfers ownership of a fresh, bounded-connect-time connection."""
 
-    def __init__(self, connection_factory: Callable[[], WarehouseConnection]) -> None:
+    def __init__(
+        self,
+        connection_factory: Callable[[], WarehouseConnection],
+        *,
+        verify_publications: Callable[[tuple[tuple[str, str, str], ...]], None] | None = None,
+    ) -> None:
         self._connect = connection_factory
+        self._verify_publications = verify_publications
 
     @contextmanager
     def _connection(self, handle: CancelHandle) -> Iterator[WarehouseConnection]:
@@ -246,6 +253,37 @@ class PostgresWarehouseReadOnlyExecutor:
                         )
                         if setup.fetchone() != ("warehouse_ro", "warehouse_ro", "warehouse"):
                             raise WarehouseExecutionError()
+                        publications = []
+                        for table in sorted(decision.referenced_tables):
+                            # Pin the exact relation whose marker and rows we read. A rename
+                            # cannot interleave these statements at READ COMMITTED.
+                            setup.execute(
+                                sql.SQL("LOCK TABLE {} IN ACCESS SHARE MODE").format(
+                                    sql.Identifier(*table.split("."))
+                                )
+                            )
+                            setup.execute(
+                                sql.SQL(
+                                    "SELECT pg_catalog.obj_description(pg_catalog.to_regclass({}), 'pg_class')"
+                                ).format(sql.Literal(table))
+                            )
+                            record = setup.fetchone()
+                            if record is None or len(record) != 1:
+                                raise WarehouseExecutionError()
+                            marker = record[0]
+                            if isinstance(marker, str) and marker.startswith("atlasdh:"):
+                                if not marker.startswith(SHADOW_LIVE_PREFIX):
+                                    raise StaleAuthorizationEpochError()
+                                trace, sep, token = marker.removeprefix(
+                                    SHADOW_LIVE_PREFIX
+                                ).partition(":")
+                                if not trace or not sep or not token:
+                                    raise StaleAuthorizationEpochError()
+                                publications.append((table, trace, token))
+                    if publications:
+                        if self._verify_publications is None:
+                            raise StaleAuthorizationEpochError()
+                        self._verify_publications(tuple(publications))
                     with conn.cursor("atlasdh_read") as cursor:
                         handle.check()
                         cursor.execute(sql.SQL(decision.compiled_sql))

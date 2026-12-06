@@ -11,3 +11,7 @@ _TRANSLATION = str.maketrans(
 
 def collision_key(name: str) -> str:
     return name.translate(_TRANSLATION)
+
+
+# A managed live relation carries its immutable control-plane publication witness.
+SHADOW_LIVE_PREFIX = "atlasdh:live:"

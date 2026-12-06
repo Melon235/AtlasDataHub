@@ -198,7 +198,14 @@ def test_tools_list_is_exact_and_identity_is_not_a_tool_argument(rpc: Rpc) -> No
     )
     assert initialized.status_code == 200
     tools = rpc.post("tools/list", token, {}).json()["result"]["tools"]
-    assert {tool["name"] for tool in tools} == {SQL, LIST, DESCRIBE, METRIC, SCOPE}
+    assert {tool["name"] for tool in tools} == {
+        SQL,
+        LIST,
+        DESCRIBE,
+        METRIC,
+        SCOPE,
+        "get_asset_lineage",
+    }
     for tool in tools:
         assert not {
             "principal",

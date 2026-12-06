@@ -10,6 +10,7 @@ import os
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, closing, contextmanager
 from contextvars import ContextVar
+from functools import partial
 from typing import Any
 
 import psycopg
@@ -38,6 +39,7 @@ from services.control_plane.services.governance_service import (
     AuthorizationDeniedError,
     ScopeValidationError,
 )
+from services.control_plane.services.lineage_service import LineageCycleError, LineageGraphService
 from services.data_mcp import catalog
 from services.data_mcp.cache import SqlCacheBackend
 from services.data_mcp.execution import (
@@ -241,13 +243,18 @@ class _ToolRuntime:
         warehouse_executor: WarehouseReadOnlyExecutor | None = None,
         sql_cache: SqlCacheBackend | None = None,
         execution_config: ExecutionEngineConfig | None = None,
+        lineage_redaction_secret: bytes | None = None,
     ) -> None:
         self.uow = uow_factory if uow_factory is not None else _control_uow
+        self.lineage = LineageGraphService(redaction_secret=lineage_redaction_secret)
         self.uses_warehouse_dsn = warehouse_executor is None
         executor = (
             warehouse_executor
             if warehouse_executor is not None
-            else PostgresWarehouseReadOnlyExecutor(_warehouse_connection)
+            else PostgresWarehouseReadOnlyExecutor(
+                _warehouse_connection,
+                verify_publications=partial(catalog.verify_publications, self.uow),
+            )
         )
         self.engine = GovernedSqlExecutionEngine(self.uow, executor, sql_cache, execution_config)
         self.closing = False
@@ -309,6 +316,8 @@ async def _reply(
         status, code = "DENIED", "AUTHORIZATION_DENIED"
     except ScopeValidationError:
         status, code = "DENIED", "INVALID_SCOPE"
+    except LineageCycleError:
+        status, code = "ERROR", "LINEAGE_CYCLE_DETECTED"
     except MissingDomainEpochError:
         status, code = "ERROR", "INFRASTRUCTURE_OR_EPOCH_FAILURE"
     except PersistenceNotConfiguredError:
@@ -418,6 +427,30 @@ def build_fastmcp_server(runtime: _ToolRuntime | None = None) -> FastMCP:
         )
 
     @mcp_server.tool()
+    async def get_asset_lineage(
+        asset_id: str,
+        direction: str = "BOTH",
+        max_depth: int = 3,
+        requested_domains: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Read a bounded lineage subgraph under the verified caller's asset grants."""
+        ctx = get_verified_mcp_context()
+        return await _reply(
+            ctx,
+            asyncio.to_thread(
+                catalog.get_asset_lineage,
+                resources.uow,
+                resources.lineage,
+                ctx.principal,
+                ctx.trace_id,
+                asset_id,
+                direction,
+                max_depth,
+                requested_domains,
+            ),
+        )
+
+    @mcp_server.tool()
     async def execute_governed_sql(
         sql: str, requested_domains: list[str] | None = None, bypass_cache: bool = False
     ) -> dict[str, Any]:
@@ -437,9 +470,12 @@ def create_data_mcp_app(
     warehouse_executor: WarehouseReadOnlyExecutor | None = None,
     sql_cache: SqlCacheBackend | None = None,
     execution_config: ExecutionEngineConfig | None = None,
+    lineage_redaction_secret: bytes | None = None,
 ) -> ASGIApp:
     """Build the Streamable HTTP ASGI app wrapped with Fail-Closed internal JWT verification."""
-    runtime = _ToolRuntime(uow_factory, warehouse_executor, sql_cache, execution_config)
+    runtime = _ToolRuntime(
+        uow_factory, warehouse_executor, sql_cache, execution_config, lineage_redaction_secret
+    )
     mcp_server = build_fastmcp_server(runtime)
     streamable_app = mcp_server.streamable_http_app()
 
@@ -457,6 +493,7 @@ def create_data_mcp_app(
 
     def _resolve_auth_service() -> JwtAuthService:
         effective_config = auth_config if auth_config is not None else JwtAuthConfig.from_env()
+        effective_config.require_separate_key(lineage_redaction_secret)
         return JwtAuthService(effective_config)
 
     return InternalMcpAuthMiddleware(

@@ -6,7 +6,7 @@ import math
 import random
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Generic, TypeVar, cast
@@ -32,10 +32,21 @@ from services.control_plane.schemas.contracts import (
     DataAssetSpec,
     DomainSpec,
     FrozenContractModel,
+    LineageSubgraph,
     McpTraceCorrelation,
     Principal,
     RbacPolicySpec,
     SemanticMetricSpec,
+)
+from services.control_plane.services.errors import (
+    AuthorizationDeniedError as AuthorizationDeniedError,
+)
+from services.control_plane.services.errors import ScopeValidationError as ScopeValidationError
+from services.control_plane.services.lineage_service import (
+    LineageDirection,
+    LineageGraphService,
+    LineageGraphSnapshot,
+    LineageImpactReport,
 )
 
 GOVERNANCE_WRITE_ROLES = frozenset({"admin", "data_steward"})
@@ -43,14 +54,6 @@ Domains = list[str] | tuple[str, ...] | None
 T = TypeVar("T")
 Catalog = DomainSpec | DataAssetSpec | AssetBindingSpec | SemanticMetricSpec | RbacPolicySpec
 C = TypeVar("C", bound=Catalog)
-
-
-class AuthorizationDeniedError(Exception):
-    pass
-
-
-class ScopeValidationError(Exception):
-    pass
 
 
 class WriteResult(FrozenContractModel, Generic[T]):
@@ -152,6 +155,10 @@ def _limit(limit: int) -> int:
 def _write_trace(principal: Principal, trace_id: str | None) -> McpTraceCorrelation:
     if GOVERNANCE_WRITE_ROLES.isdisjoint(principal.roles):
         raise AuthorizationDeniedError
+    return _trace(trace_id)
+
+
+def _trace(trace_id: str | None) -> McpTraceCorrelation:
     try:
         return McpTraceCorrelation.from_trace_id(uuid4().hex if trace_id is None else trace_id)
     except ValueError as exc:
@@ -174,11 +181,51 @@ def _record(
     )
 
 
+@contextmanager
+def read_lineage_catalog(
+    factory: Callable[[], AbstractContextManager[ControlPlaneUnitOfWork]],
+    principal: Principal,
+    effective_domains: tuple[str, ...],
+    *,
+    require_policies: bool,
+) -> Iterator[tuple[LineageGraphSnapshot, tuple[RbacPolicySpec, ...] | None]]:
+    """Load topology and grants in one snapshot. Only its redacted projection may leave the service."""
+    with factory() as uow:
+        uow.set_read_only()
+        uow.domains.get_domain_epochs(effective_domains)
+        domains = tuple(uow.domains.list_domains(active_only=False))
+        all_domains = tuple(d.domain_id for d in domains)
+        highest = ClearanceLevel.RESTRICTED
+        snapshot = LineageGraphSnapshot(
+            domains=domains,
+            assets=tuple(uow.data_assets.list_by_scope(all_domains, highest, active_only=False)),
+            bindings=tuple(uow.asset_bindings.list_by_domains(all_domains)),
+            metrics=tuple(
+                uow.semantic_metrics.list_by_scope(all_domains, highest, active_only=False)
+            ),
+        )
+        policies = None
+        if require_policies:
+            active = tuple(
+                d.domain_id for d in domains if d.is_active and d.domain_id in effective_domains
+            )
+            matches = (
+                principal.principal_id,
+                *principal.roles,
+                *(f"role:{role}" for role in principal.roles),
+            )
+            policies = (
+                tuple(uow.rbac_policies.list_for_principals(matches, active)) if active else ()
+            )
+        yield snapshot, policies
+
+
 class ControlPlaneGovernanceService:
     def __init__(
         self,
-        uow_factory: Callable[[], ControlPlaneUnitOfWork],
+        uow_factory: Callable[[], AbstractContextManager[ControlPlaneUnitOfWork]],
         *,
+        lineage_service: LineageGraphService | None = None,
         retry_policy: ConcurrencyRetryPolicy = ConcurrencyRetryPolicy(),
         sleep_fn: Callable[[float], None] = time.sleep,
         jitter_fn: Callable[[float], float] = _full_jitter,
@@ -187,6 +234,7 @@ class ControlPlaneGovernanceService:
         self._sleep = sleep_fn
         self._jitter = jitter_fn
         self._factory = uow_factory
+        self._lineage = lineage_service if lineage_service is not None else LineageGraphService()
 
     @contextmanager
     def _read(
@@ -196,6 +244,60 @@ class ControlPlaneGovernanceService:
         with self._factory() as uow:
             uow.domains.get_domain_epochs(scope)
             yield uow, scope, level
+
+    def get_asset_lineage(
+        self,
+        principal: Principal,
+        asset_id: str,
+        *,
+        trace_id: str | None = None,
+        direction: LineageDirection = LineageDirection.BOTH,
+        max_depth: int = 3,
+        requested_domains: Domains = None,
+        requested_max_clearance: ClearanceLevel | None = None,
+    ) -> LineageSubgraph:
+        trace = _trace(trace_id)
+        domains, level = _scope(principal, requested_domains, requested_max_clearance)
+        with read_lineage_catalog(
+            self._factory, principal, domains, require_policies="admin" not in principal.roles
+        ) as (snapshot, policies):
+            return self._lineage.query_subgraph(
+                snapshot,
+                principal,
+                asset_id,
+                trace.correlation_id,
+                direction,
+                max_depth,
+                domains,
+                level,
+                policies,
+            )
+
+    def get_asset_lineage_impact(
+        self,
+        principal: Principal,
+        asset_id: str,
+        *,
+        trace_id: str | None = None,
+        max_depth: int = 3,
+        requested_domains: Domains = None,
+        requested_max_clearance: ClearanceLevel | None = None,
+    ) -> LineageImpactReport:
+        trace = _trace(trace_id)
+        domains, level = _scope(principal, requested_domains, requested_max_clearance)
+        with read_lineage_catalog(
+            self._factory, principal, domains, require_policies="admin" not in principal.roles
+        ) as (snapshot, policies):
+            return self._lineage.analyze_impact(
+                snapshot,
+                principal,
+                asset_id,
+                trace.correlation_id,
+                max_depth,
+                domains,
+                level,
+                policies,
+            )
 
     def list_domains(self, principal: Principal, active_only: bool = True) -> list[DomainSpec]:
         with self._read(principal) as (uow, scope, _):

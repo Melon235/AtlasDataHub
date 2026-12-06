@@ -5,6 +5,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from typing import Any
 
+from services.control_plane.repositories.errors import IdempotencyConflictError
 from services.control_plane.repositories.protocols import ControlPlaneUnitOfWork
 from services.control_plane.schemas.contracts import (
     AssetBindingSpec,
@@ -16,7 +17,10 @@ from services.control_plane.schemas.physical_names import collision_key
 from services.control_plane.services.governance_service import (
     AuthorizationDeniedError,
     ScopeValidationError,
+    read_lineage_catalog,
 )
+from services.control_plane.services.lineage_service import LineageDirection, LineageGraphService
+from services.data_mcp.executor import StaleAuthorizationEpochError
 from services.data_mcp.policy_compiler import (
     PolicyCompilationContext,
     asset_policies,
@@ -195,3 +199,56 @@ def metric_definition(
         ):
             raise AuthorizationDeniedError()
         return {"metric": metric.model_dump(mode="json")}
+
+
+def get_asset_lineage(
+    factory: UowFactory,
+    lineage: LineageGraphService,
+    principal: Principal,
+    trace_id: str,
+    asset_id: str,
+    direction: str,
+    max_depth: int,
+    requested_domains: list[str] | None,
+) -> dict[str, Any]:
+    domains = _domains(principal, requested_domains)
+    try:
+        traversal = LineageDirection(direction)
+    except ValueError:
+        raise ScopeValidationError from None
+    with read_lineage_catalog(factory, principal, domains, require_policies=True) as (
+        snapshot,
+        policies,
+    ):
+        graph = lineage.query_subgraph(
+            snapshot,
+            principal,
+            asset_id,
+            trace_id,
+            traversal,
+            max_depth,
+            domains,
+            policies=policies,
+        )
+        return {"lineage": graph.model_dump(mode="json")}
+
+
+def verify_publications(
+    factory: UowFactory, publications: tuple[tuple[str, str, str], ...]
+) -> None:
+    # A physical generation is releasable only after the matching immutable
+    # control-plane commit, including when the publishing process has exited.
+    with factory() as uow:
+        uow.set_read_only()
+        for table, trace, token in publications:
+            try:
+                record = uow.audit_traces.get_idempotency_record(trace)
+            except IdempotencyConflictError:
+                raise StaleAuthorizationEpochError() from None
+            if (
+                record is None
+                or record.action != "shadow_table_swap"
+                or record.response_entity.get("target_derived_table") != table
+                or record.response_entity.get("swap_token") != token
+            ):
+                raise StaleAuthorizationEpochError()

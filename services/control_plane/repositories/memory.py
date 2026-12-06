@@ -138,6 +138,10 @@ class _Domains(_MemoryCatalog[DomainSpec]):
             }
         )
 
+    def lock_epoch_for_recovery(self, domain_id: str) -> None:
+        if self._lookup(domain_id, for_update=True) is None:
+            raise MissingDomainEpochError("Missing recovery domain")
+
     def list_domains(self, active_only: bool = True) -> list[DomainSpec]:
         return sorted(
             (d for d in self._session.state.domains.values() if d.is_active or not active_only),
@@ -276,14 +280,16 @@ class _Metrics(_MemoryCatalog[SemanticMetricSpec]):
         raise EntityNotFoundError(f"Missing metric {domain_id!r}/{metric_code!r}")
 
     def list_by_scope(
-        self, domains: Sequence[str], max_clearance: ClearanceLevel
+        self, domains: Sequence[str], max_clearance: ClearanceLevel, active_only: bool = True
     ) -> list[SemanticMetricSpec]:
         domains = scope_values(domains)
         return sorted(
             (
                 m
                 for m in self._session.state.metrics.values()
-                if m.is_active and m.domain_id in domains and max_clearance.allows(m.classification)
+                if (m.is_active or not active_only)
+                and m.domain_id in domains
+                and max_clearance.allows(m.classification)
             ),
             key=lambda m: m.metric_id,
         )

@@ -209,7 +209,7 @@ def test_governance_round_trip(client: TestClient, writer: str) -> None:
         headers={**h, "X-Trace-Id": "asset_move_001"},
         json=asset(domain_id="finance").model_dump(mode="json"),
     )
-    failure(response, 409, "ENTITY_CONFLICT")
+    failure(response, 409, "IDEMPOTENCY_CONFLICT")
     assert client.get(BASE + "/assets/orders", headers=h).json() == moved
     assert client.get(BASE + "/domains/epochs", headers=h).json() == before
 
@@ -255,6 +255,7 @@ def test_default_connection_is_lazy_closed_and_errors_are_sanitized(
     from tests.unit.test_repositories_uow import FakeConnection
 
     class Connection(FakeConnection):
+        dbname = "control_plane"
         closed = False
 
         def close(self) -> None:
@@ -278,5 +279,7 @@ def test_default_connection_is_lazy_closed_and_errors_are_sanitized(
                 assert "sensitive" not in response.text
             else:
                 assert response.json() == {"finance": 2}
-            connect.assert_called_once_with("dbname=offline_fixture", autocommit=False)
+            connect.assert_called_once_with(
+                "dbname=offline_fixture", autocommit=False, connect_timeout=5
+            )
             assert conn.closed and conn.rollbacks == 1 and conn.commits == 0

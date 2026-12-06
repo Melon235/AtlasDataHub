@@ -116,7 +116,7 @@ def test_ten_http_replays_share_one_commit_and_authorization_is_rechecked() -> N
         ):
             response = client.put(path, headers=h, json=b)
             assert response.status_code == 409 and response.json() == {
-                "reason_code": "ENTITY_CONFLICT",
+                "reason_code": "IDEMPOTENCY_CONFLICT",
                 "status": "DENIED",
             }
         other_action = client.put(

@@ -198,6 +198,10 @@ class PostgresDomainRepository(_CatalogTable[DomainSpec]):
         valid_epoch(row["domain_id"], row.get("domain_epoch"))
         return super()._decode(row)
 
+    def lock_epoch_for_recovery(self, domain_id: str) -> None:
+        if self._lookup(domain_id, for_update=True) is None:
+            raise MissingDomainEpochError("Missing recovery domain")
+
     def list_domains(self, active_only: bool = True) -> list[DomainSpec]:
         return self._select(
             sql.SQL("WHERE (%s OR is_active) ORDER BY domain_id"), (not active_only,)
@@ -304,11 +308,11 @@ class PostgresSemanticMetricRepository(_CatalogTable[SemanticMetricSpec]):
         return rows[0]
 
     def list_by_scope(
-        self, domains: Sequence[str], max_clearance: ClearanceLevel
+        self, domains: Sequence[str], max_clearance: ClearanceLevel, active_only: bool = True
     ) -> list[SemanticMetricSpec]:
         return self._select(
-            sql.SQL(_SCOPE + "AND is_active ORDER BY metric_id"),
-            (scope_values(domains), _levels(max_clearance)),
+            sql.SQL(_SCOPE + "AND (%s OR is_active) ORDER BY metric_id"),
+            (scope_values(domains), _levels(max_clearance), not active_only),
         )
 
 

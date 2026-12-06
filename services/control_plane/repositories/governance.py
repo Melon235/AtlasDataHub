@@ -122,6 +122,23 @@ class CatalogWrites(ABC, Generic[T]):
             raise EntityNotFoundError(f"Missing {self.model.__name__} {entity_id!r}")
         return item
 
+    def publish_shadow_binding(
+        self: "CatalogWrites[AssetBindingSpec]",
+        binding: AssetBindingSpec,
+        *,
+        audit: AuditTraceRecord,
+        idempotency: IdempotencyRecord,
+    ) -> None:
+        """A new physical generation invalidates even a byte-identical binding."""
+        binding = AssetBindingSpec.model_validate(binding)
+        with self._atomic_change():
+            old = self._lookup(binding.binding_id, for_update=True)
+            if old and (old.asset_id, old.domain_id) != (binding.asset_id, binding.domain_id):
+                raise PersistenceError("Binding ownership changed")
+            self._put(binding, replace=old is not None, concurrent_insert=True)
+            self._bump_epochs((binding.domain_id,))
+            self._append_audit(validate_audit(audit), idempotency)
+
     def _save(
         self,
         item: T,

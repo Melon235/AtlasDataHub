@@ -52,6 +52,24 @@ COMPILER_ALLOWED_IMPORTS = (
     "services.control_plane.schemas.physical_names",
 )
 
+LINEAGE_ALLOWED_IMPORTS = (
+    "__future__",
+    "collections",
+    "collections.abc",
+    "enum",
+    "hashlib",
+    "hmac",
+    "networkx",
+    "pydantic",
+    "re",
+    "secrets",
+    "types",
+    "typing",
+    "services.control_plane.schemas.contracts",
+    "services.control_plane.schemas.physical_names",
+    "services.control_plane.services.errors",
+)
+
 MIGRATION_FORBIDDEN_PREFIXES = (
     "fastapi",
     "starlette",
@@ -142,6 +160,7 @@ def scan_python_file(path: Path, root: Path) -> list[BoundaryViolation]:
         "services/data_mcp/policy_compiler.py",
         "services/control_plane/schemas/physical_names.py",
     }
+    is_lineage = rel_path == "services/control_plane/services/lineage_service.py"
     is_migration = rel_path.startswith("migrations/")
     if (
         rel_path.startswith("services/control_plane/repositories/")
@@ -154,19 +173,34 @@ def scan_python_file(path: Path, root: Path) -> list[BoundaryViolation]:
     for node in ast.walk(tree):
         if not isinstance(node, (ast.Import, ast.ImportFrom)):
             continue
-        if is_compiler:
+        if is_compiler or is_lineage:
             modules = (
                 [a.name for a in node.names]
                 if isinstance(node, ast.Import)
                 else [node.module or ""]
             )
             for module in modules:
-                if (isinstance(node, ast.ImportFrom) and node.level) or not _matches_prefix(
-                    module, COMPILER_ALLOWED_IMPORTS
-                ):
+                allowed = (
+                    module in LINEAGE_ALLOWED_IMPORTS
+                    if is_lineage
+                    else bool(_matches_prefix(module, COMPILER_ALLOWED_IMPORTS))
+                )
+                if is_lineage and isinstance(node, ast.ImportFrom) and module == "networkx":
+                    allowed = all(
+                        a.name
+                        in {
+                            "DiGraph",
+                            "is_directed_acyclic_graph",
+                            "single_source_shortest_path_length",
+                        }
+                        for a in node.names
+                    )
+                if (isinstance(node, ast.ImportFrom) and node.level) or not allowed:
                     violations.append(
                         BoundaryViolation(
-                            rel_path, node.lineno, f"pure policy compiler may not import '{module}'"
+                            rel_path,
+                            node.lineno,
+                            f"pure {'lineage service' if is_lineage else 'policy compiler'} may not import '{module}'",
                         )
                     )
         targets = _extract_import_targets(node)
@@ -200,6 +234,19 @@ def scan_python_file(path: Path, root: Path) -> list[BoundaryViolation]:
                 violations.append(
                     BoundaryViolation(
                         rel_path, node.lineno, f"governance service may not import '{target}'"
+                    )
+                )
+                break
+
+            if (
+                rel_path.startswith("services/data_mcp/")
+                or rel_path.startswith("services/control_plane/services/")
+            ) and _matches_prefix(target, ("services.warehouse",)):
+                violations.append(
+                    BoundaryViolation(
+                        rel_path,
+                        node.lineno,
+                        "warehouse writer adapter belongs outside read and domain services",
                     )
                 )
                 break

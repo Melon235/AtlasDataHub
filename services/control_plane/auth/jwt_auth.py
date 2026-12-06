@@ -7,6 +7,7 @@ Enforces AUTH-01 through AUTH-04 Fail-Closed invariants:
 - AUTH-04: Short-lived internal MCP tokens (`TTL <= 300s`) bind `mcp_session_id = f"mcp_{trace_id}"`.
 """
 
+import hmac
 import os
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -96,6 +97,14 @@ class JwtAuthConfig(FrozenContractModel):
                 f"JWT signing_secret must be at least {MIN_SIGNING_SECRET_BYTES} UTF-8 bytes"
             )
         return self
+
+    def require_separate_key(self, other: bytes | None) -> None:
+        if other is not None and hmac.compare_digest(self.signing_secret.encode("utf-8"), other):
+            raise JwtAuthError(
+                status_code=503,
+                reason_code=AuthErrorReason.AUTH_MISCONFIGURED,
+                detail="Service keys must be independent",
+            )
 
     @classmethod
     def from_env(cls) -> "JwtAuthConfig":

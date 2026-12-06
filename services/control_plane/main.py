@@ -2,8 +2,7 @@
 
 import os
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack
-from functools import cache
+from contextlib import AbstractContextManager, closing, contextmanager
 from typing import Annotated, Literal
 
 import psycopg
@@ -26,6 +25,7 @@ from services.control_plane.auth.jwt_auth import (
 from services.control_plane.repositories.errors import (
     EntityConflictError,
     EntityNotFoundError,
+    IdempotencyConflictError,
     MissingDomainEpochError,
     PersistenceError,
 )
@@ -38,6 +38,14 @@ from services.control_plane.services.governance_service import (
     PersistenceNotConfiguredError,
     ScopeValidationError,
 )
+from services.control_plane.services.lineage_service import LineageCycleError, LineageGraphService
+from services.control_plane.services.shadow_swap_service import (
+    QualityGateFailedError,
+    ShadowSwapError,
+    ShadowSwapService,
+    WarehouseShadowSwapper,
+)
+from services.warehouse.shadow_swap import PostgresWarehouseShadowSwapper, WarehouseWriterConnection
 
 
 class HealthzResponse(FrozenContractModel):
@@ -51,7 +59,10 @@ class HealthzResponse(FrozenContractModel):
 
 def create_control_plane_app(
     auth_config: JwtAuthConfig | None = None,
-    uow_factory: Callable[[], ControlPlaneUnitOfWork] | None = None,
+    uow_factory: Callable[[], AbstractContextManager[ControlPlaneUnitOfWork]] | None = None,
+    *,
+    shadow_swapper: WarehouseShadowSwapper | None = None,
+    lineage_redaction_secret: bytes | None = None,
 ) -> FastAPI:
     """Create the Control Plane FastAPI application with Fail-Closed JWT auth."""
     application = FastAPI(
@@ -63,6 +74,7 @@ def create_control_plane_app(
 
     def _resolve_auth_service() -> JwtAuthService:
         effective_config = auth_config if auth_config is not None else JwtAuthConfig.from_env()
+        effective_config.require_separate_key(lineage_redaction_secret)
         return JwtAuthService(effective_config)
 
     require_principal = build_require_principal_dependency(_resolve_auth_service)
@@ -111,31 +123,44 @@ def create_control_plane_app(
             ttl_seconds=request_body.ttl_seconds,
         )
 
-    def governance_service() -> Iterator[ControlPlaneGovernanceService]:
-        with ExitStack() as resources:
+    @contextmanager
+    def control_uow() -> Iterator[ControlPlaneUnitOfWork]:
+        dsn = os.environ.get("CONTROL_PLANE_POSTGRES_DSN", "").strip()
+        if not dsn:
+            raise PersistenceNotConfiguredError
+        try:
+            with closing(psycopg.connect(dsn, autocommit=False, connect_timeout=5)) as conn:
+                if conn.info.dbname != "control_plane":
+                    raise PersistenceError
+                with PostgresControlPlaneUnitOfWork(conn) as uow:
+                    yield uow
+        except psycopg.Error:
+            raise PersistenceError from None
 
-            @cache
-            def connection() -> psycopg.Connection[tuple[object, ...]]:
-                dsn = os.environ.get("CONTROL_PLANE_POSTGRES_DSN")
-                if not dsn or not dsn.strip():
-                    raise PersistenceNotConfiguredError
-                try:
-                    conn = psycopg.connect(dsn, autocommit=False)
-                except psycopg.Error as exc:
-                    raise PersistenceError from exc
-                resources.callback(conn.close)
-                return conn
+    factory = control_uow if uow_factory is None else uow_factory
+    service = ControlPlaneGovernanceService(
+        factory, lineage_service=LineageGraphService(redaction_secret=lineage_redaction_secret)
+    )
 
-            def connect() -> ControlPlaneUnitOfWork:
-                return PostgresControlPlaneUnitOfWork(connection())
+    def swap_service() -> ShadowSwapService:
+        if shadow_swapper is not None:
+            return ShadowSwapService(factory, shadow_swapper)
+        dsn = os.environ.get("WAREHOUSE_WRITER_POSTGRES_DSN", "").strip()
+        if not dsn:
+            raise PersistenceNotConfiguredError
 
-            yield ControlPlaneGovernanceService(connect if uow_factory is None else uow_factory)
+        def writer_connection() -> WarehouseWriterConnection:
+            return psycopg.connect(dsn, autocommit=False, connect_timeout=5)
 
-    application.include_router(governance_router(require_principal, governance_service))
+        return ShadowSwapService(factory, PostgresWarehouseShadowSwapper(writer_connection))
+
+    application.include_router(governance_router(require_principal, lambda: service, swap_service))
     error_codes = {
         AuthorizationDeniedError: (403, "AUTHORIZATION_DENIED"),
         ScopeValidationError: (400, "INVALID_SCOPE"),
         EntityNotFoundError: (404, "ENTITY_NOT_FOUND"),
+        LineageCycleError: (409, "LINEAGE_CYCLE_DETECTED"),
+        IdempotencyConflictError: (409, "IDEMPOTENCY_CONFLICT"),
         EntityConflictError: (409, "ENTITY_CONFLICT"),
         MissingDomainEpochError: (503, "INFRASTRUCTURE_OR_EPOCH_FAILURE"),
         PersistenceNotConfiguredError: (503, "PERSISTENCE_UNCONFIGURED"),
@@ -148,6 +173,19 @@ def create_control_plane_app(
 
     for cls in error_codes:
         application.add_exception_handler(cls, governance_error)
+
+    @application.exception_handler(QualityGateFailedError)
+    async def quality_error(_request: Request, exc: QualityGateFailedError) -> JSONResponse:
+        return JSONResponse(
+            status_code=422, content={"status": "DENIED", "reason_code": exc.reason_code}
+        )
+
+    @application.exception_handler(ShadowSwapError)
+    async def swap_error(_request: Request, exc: ShadowSwapError) -> JSONResponse:
+        status = 409 if exc.reason_code in ("STAGING_TABLE_MISSING", "SWAP_LOCK_TIMEOUT") else 503
+        return JSONResponse(
+            status_code=status, content={"status": "DENIED", "reason_code": exc.reason_code}
+        )
 
     @application.exception_handler(RequestValidationError)
     async def invalid_request(request: Request, exc: RequestValidationError) -> JSONResponse:

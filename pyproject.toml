@@ -67,3 +67,7 @@ strict = true
 warn_unused_configs = true
 explicit_package_bases = true
 files = ["services", "migrations", "scripts", "tests"]
+
+[[tool.mypy.overrides]]
+module = ["networkx"]
+ignore_missing_imports = true

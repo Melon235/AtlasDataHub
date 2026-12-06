@@ -1,6 +1,6 @@
 """Authenticated versioned control plane routes."""
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from typing import Annotated, TypeVar
 
 from fastapi import APIRouter, Depends, Header, Query, Response
@@ -12,6 +12,7 @@ from services.control_plane.schemas.contracts import (
     ClearanceLevel,
     DataAssetSpec,
     DomainSpec,
+    LineageSubgraph,
     Principal,
     RbacPolicySpec,
     SemanticMetricSpec,
@@ -22,6 +23,12 @@ from services.control_plane.services.governance_service import (
     ControlPlaneGovernanceService,
     ScopeValidationError,
     WriteResult,
+)
+from services.control_plane.services.lineage_service import LineageDirection, LineageImpactReport
+from services.control_plane.services.shadow_swap_service import (
+    SHADOW_SWAP_ROLES,
+    ShadowSwapResult,
+    ShadowSwapService,
 )
 
 T = TypeVar("T")
@@ -34,7 +41,8 @@ def _write_response(response: Response, result: WriteResult[T]) -> WriteResult[T
 
 def governance_router(
     require_principal: Callable[[str | None], Principal],
-    get_service: Callable[[], Iterator[ControlPlaneGovernanceService]],
+    get_service: Callable[[], ControlPlaneGovernanceService],
+    get_swap_service: Callable[[], ShadowSwapService],
 ) -> APIRouter:
     router = APIRouter(prefix="/api/v1")
 
@@ -64,6 +72,45 @@ def governance_router(
     Writer = Annotated[Principal, Depends(write_principal)]
     Service = Annotated[ControlPlaneGovernanceService, Depends(get_service)]
     Trace = Annotated[str | None, Header(alias="X-Trace-Id")]
+
+    def swap_writer(principal: Caller) -> Principal:
+        if SHADOW_SWAP_ROLES.isdisjoint(principal.roles):
+            raise AuthorizationDeniedError
+        return principal
+
+    SwapWriter = Annotated[Principal, Depends(swap_writer)]
+    SwapService = Annotated[ShadowSwapService, Depends(get_swap_service)]
+
+    @router.get("/lineage/{asset_id}")
+    def lineage(
+        principal: Caller,
+        service: Service,
+        asset_id: str,
+        direction: LineageDirection = LineageDirection.BOTH,
+        max_depth: int = 3,
+        trace: Trace = None,
+    ) -> LineageSubgraph:
+        return service.get_asset_lineage(
+            principal, asset_id, trace_id=trace, direction=direction, max_depth=max_depth
+        )
+
+    @router.get("/lineage/{asset_id}/impact")
+    def impact(
+        principal: Caller, service: Service, asset_id: str, max_depth: int = 3, trace: Trace = None
+    ) -> LineageImpactReport:
+        return service.get_asset_lineage_impact(
+            principal, asset_id, trace_id=trace, max_depth=max_depth
+        )
+
+    @router.post("/swaps/shadow")
+    def swap(
+        response: Response,
+        principal: SwapWriter,
+        service: SwapService,
+        payload: dict[str, object],
+        trace: Trace = None,
+    ) -> WriteResult[ShadowSwapResult]:
+        return _write_response(response, service.execute_swap(principal, payload, trace))
 
     @router.get("/domains")
     def domains(principal: Caller, service: Service, active_only: bool = True) -> list[DomainSpec]:

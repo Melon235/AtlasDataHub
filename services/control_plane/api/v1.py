@@ -1,9 +1,11 @@
 """Authenticated versioned control plane routes."""
 
-from collections.abc import Callable
-from typing import Annotated, TypeVar
+from collections.abc import Callable, Coroutine
+from typing import Annotated, Any, TypeVar
 
-from fastapi import APIRouter, Depends, Header, Query, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
+from fastapi.routing import APIRoute
+from starlette.types import Message
 
 from services.control_plane.schemas.contracts import (
     AssetBindingSpec,
@@ -24,6 +26,13 @@ from services.control_plane.services.governance_service import (
     ScopeValidationError,
     WriteResult,
 )
+from services.control_plane.services.knowledge_sync_service import (
+    KNOWLEDGE_INGEST_ROLES,
+    MAX_BYTES,
+    KnowledgeDocumentIngestRequest,
+    KnowledgeIngestResult,
+    KnowledgeSyncService,
+)
 from services.control_plane.services.lineage_service import LineageDirection, LineageImpactReport
 from services.control_plane.services.shadow_swap_service import (
     SHADOW_SWAP_ROLES,
@@ -32,6 +41,8 @@ from services.control_plane.services.shadow_swap_service import (
 )
 
 T = TypeVar("T")
+# JSON may escape a single ASCII text byte as six bytes. Allow envelope overhead.
+_INGEST_WIRE_LIMIT = 6 * MAX_BYTES + 65536
 
 
 def _write_response(response: Response, result: WriteResult[T]) -> WriteResult[T]:
@@ -43,6 +54,7 @@ def governance_router(
     require_principal: Callable[[str | None], Principal],
     get_service: Callable[[], ControlPlaneGovernanceService],
     get_swap_service: Callable[[], ShadowSwapService],
+    get_knowledge_service: Callable[[], KnowledgeSyncService],
 ) -> APIRouter:
     router = APIRouter(prefix="/api/v1")
 
@@ -72,6 +84,53 @@ def governance_router(
     Writer = Annotated[Principal, Depends(write_principal)]
     Service = Annotated[ControlPlaneGovernanceService, Depends(get_service)]
     Trace = Annotated[str | None, Header(alias="X-Trace-Id")]
+
+    def ingest_writer(principal: Caller) -> Principal:
+        if KNOWLEDGE_INGEST_ROLES.isdisjoint(principal.roles):
+            raise AuthorizationDeniedError
+        return principal
+
+    class IngestRoute(APIRoute):
+        def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+            handle = super().get_route_handler()
+
+            async def guarded(req: Request) -> Response:
+                # FastAPI normally buffers and parses the body before running dependencies.
+                ingest_writer(require_principal(req.headers.get("authorization")))
+                length = req.headers.get("content-length")
+                if length is not None and (
+                    not length.isascii()
+                    or not length.isdecimal()
+                    or len(length) > 19
+                    or int(length) > _INGEST_WIRE_LIMIT
+                ):
+                    raise HTTPException(413, "INGEST_BODY_TOO_LARGE")
+                remaining = _INGEST_WIRE_LIMIT
+
+                async def receive() -> Message:
+                    nonlocal remaining
+                    message = await req.receive()
+                    remaining -= len(message.get("body", b""))
+                    if remaining < 0:
+                        raise HTTPException(413, "INGEST_BODY_TOO_LARGE")
+                    return message
+
+                return await handle(Request(req.scope, receive=receive))
+
+            return guarded
+
+    def ingest(
+        principal: Annotated[Principal, Depends(ingest_writer)],
+        payload: KnowledgeDocumentIngestRequest,
+        response: Response,
+        service: Annotated[KnowledgeSyncService, Depends(get_knowledge_service)],
+        trace: Trace = None,
+    ) -> WriteResult[KnowledgeIngestResult]:
+        return _write_response(response, service.ingest_document(principal, payload, trace))
+
+    router.add_api_route(
+        "/knowledge/ingest", ingest, methods=["POST"], route_class_override=IngestRoute
+    )
 
     def swap_writer(principal: Caller) -> Principal:
         if SHADOW_SWAP_ROLES.isdisjoint(principal.roles):

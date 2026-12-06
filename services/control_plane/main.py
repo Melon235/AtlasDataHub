@@ -3,6 +3,7 @@
 import os
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, closing, contextmanager
+from pathlib import Path
 from typing import Annotated, Literal
 
 import psycopg
@@ -38,6 +39,12 @@ from services.control_plane.services.governance_service import (
     PersistenceNotConfiguredError,
     ScopeValidationError,
 )
+from services.control_plane.services.knowledge_sync_service import (
+    AtlasRagSyncRunner,
+    KnowledgeDirectoryWriter,
+    KnowledgeSyncError,
+    KnowledgeSyncService,
+)
 from services.control_plane.services.lineage_service import LineageCycleError, LineageGraphService
 from services.control_plane.services.shadow_swap_service import (
     QualityGateFailedError,
@@ -45,6 +52,7 @@ from services.control_plane.services.shadow_swap_service import (
     ShadowSwapService,
     WarehouseShadowSwapper,
 )
+from services.knowledge_sync.bridge import LocalSharedKnowledgeWriter, SubprocessAtlasRagSyncRunner
 from services.warehouse.shadow_swap import PostgresWarehouseShadowSwapper, WarehouseWriterConnection
 
 
@@ -62,6 +70,8 @@ def create_control_plane_app(
     uow_factory: Callable[[], AbstractContextManager[ControlPlaneUnitOfWork]] | None = None,
     *,
     shadow_swapper: WarehouseShadowSwapper | None = None,
+    knowledge_writer: KnowledgeDirectoryWriter | None = None,
+    atlasrag_sync_runner: AtlasRagSyncRunner | None = None,
     lineage_redaction_secret: bytes | None = None,
 ) -> FastAPI:
     """Create the Control Plane FastAPI application with Fail-Closed JWT auth."""
@@ -154,7 +164,33 @@ def create_control_plane_app(
 
         return ShadowSwapService(factory, PostgresWarehouseShadowSwapper(writer_connection))
 
-    application.include_router(governance_router(require_principal, lambda: service, swap_service))
+    def knowledge_service() -> KnowledgeSyncService:
+        writer, runner = knowledge_writer, atlasrag_sync_runner
+        if writer is None or runner is None:
+            root = os.environ.get("SHARED_KNOWLEDGE_ROOT", "").strip()
+            if not root:
+                raise PersistenceNotConfiguredError
+            if writer is None:
+                writer = LocalSharedKnowledgeWriter(Path(root))
+            if runner is None:
+                runner = SubprocessAtlasRagSyncRunner(
+                    Path(root), os.environ.get("ATLASRAG_SYNC_EXECUTABLE", "atlasrag")
+                )
+        return KnowledgeSyncService(factory, writer, runner)
+
+    application.include_router(
+        governance_router(require_principal, lambda: service, swap_service, knowledge_service)
+    )
+
+    @application.exception_handler(KnowledgeSyncError)
+    async def knowledge_error(_request: Request, exc: KnowledgeSyncError) -> JSONResponse:
+        status = {"INVALID_KNOWLEDGE_PATH": 422, "ATLASRAG_SYNC_TIMEOUT": 504}.get(
+            exc.reason_code, 503
+        )
+        return JSONResponse(
+            status_code=status, content={"status": "DENIED", "reason_code": exc.reason_code}
+        )
+
     error_codes = {
         AuthorizationDeniedError: (403, "AUTHORIZATION_DENIED"),
         ScopeValidationError: (400, "INVALID_SCOPE"),

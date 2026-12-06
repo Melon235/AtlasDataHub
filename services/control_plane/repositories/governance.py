@@ -13,6 +13,7 @@ from services.control_plane.repositories.errors import (
 from services.control_plane.repositories.idempotency import IdempotencyRecord
 from services.control_plane.schemas.contracts import (
     AssetBindingSpec,
+    AssetType,
     AuditTraceRecord,
     DataAssetSpec,
     DomainSpec,
@@ -129,6 +130,15 @@ class CatalogWrites(ABC, Generic[T]):
         audit: AuditTraceRecord,
         idempotency: IdempotencyRecord,
     ) -> None:
+        self._publish_binding_revision(binding, audit=audit, idempotency=idempotency)
+
+    def _publish_binding_revision(
+        self: "CatalogWrites[AssetBindingSpec]",
+        binding: AssetBindingSpec,
+        *,
+        audit: AuditTraceRecord,
+        idempotency: IdempotencyRecord,
+    ) -> None:
         """A new physical generation invalidates even a byte-identical binding."""
         binding = AssetBindingSpec.model_validate(binding)
         with self._atomic_change():
@@ -138,6 +148,29 @@ class CatalogWrites(ABC, Generic[T]):
             self._put(binding, replace=old is not None, concurrent_insert=True)
             self._bump_epochs((binding.domain_id,))
             self._append_audit(validate_audit(audit), idempotency)
+
+    def _publish_document(
+        self: "CatalogWrites[DataAssetSpec]",
+        bindings: "CatalogWrites[AssetBindingSpec]",
+        asset: DataAssetSpec,
+        binding: AssetBindingSpec,
+        audit: AuditTraceRecord,
+        idempotency: IdempotencyRecord,
+    ) -> None:
+        asset = DataAssetSpec.model_validate(asset)
+        binding = AssetBindingSpec.model_validate(binding)
+        if (
+            asset.asset_type != AssetType.KNOWLEDGE_DOC
+            or not binding.knowledge_document_id
+            or (asset.asset_id, asset.domain_id) != (binding.asset_id, binding.domain_id)
+        ):
+            raise PersistenceError("Invalid knowledge publication")
+        with self._atomic_change():
+            old = self._lookup(asset.asset_id, for_update=True)
+            if old and (old.domain_id, old.asset_type) != (asset.domain_id, asset.asset_type):
+                raise PersistenceError("Knowledge asset ownership changed")
+            self._put(asset, replace=old is not None, concurrent_insert=True)
+            bindings._publish_binding_revision(binding, audit=audit, idempotency=idempotency)
 
     def _save(
         self,

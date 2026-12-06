@@ -234,6 +234,18 @@ _SCOPE: LiteralString = "WHERE domain_id = ANY(%s) AND classification = ANY(%s) 
 
 
 class PostgresDataAssetRepository(_CatalogTable[DataAssetSpec]):
+    def publish_knowledge_document(
+        self,
+        asset: DataAssetSpec,
+        binding: AssetBindingSpec,
+        *,
+        audit: AuditTraceRecord,
+        idempotency: IdempotencyRecord,
+    ) -> None:
+        self._publish_document(
+            PostgresAssetBindingRepository(self._conn), asset, binding, audit, idempotency
+        )
+
     table, key, model = "data_assets", "asset_id", DataAssetSpec
     json_columns = ("schema_columns",)
 

@@ -172,6 +172,16 @@ class _Domains(_MemoryCatalog[DomainSpec]):
 
 
 class _Assets(_MemoryCatalog[DataAssetSpec]):
+    def publish_knowledge_document(
+        self,
+        asset: DataAssetSpec,
+        binding: AssetBindingSpec,
+        *,
+        audit: AuditTraceRecord,
+        idempotency: IdempotencyRecord,
+    ) -> None:
+        self._publish_document(_Bindings(self._session), asset, binding, audit, idempotency)
+
     key, model = "asset_id", DataAssetSpec
 
     def _table(self, state: _State) -> dict[str, DataAssetSpec]:

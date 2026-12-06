@@ -40,6 +40,15 @@ class DomainRepository(MutableRepository[DomainSpec], Protocol):
 
 
 class DataAssetRepository(MutableRepository[DataAssetSpec], Protocol):
+    def publish_knowledge_document(
+        self,
+        asset: DataAssetSpec,
+        binding: AssetBindingSpec,
+        *,
+        audit: AuditTraceRecord,
+        idempotency: IdempotencyRecord,
+    ) -> None: ...
+
     def list_by_scope(
         self, domains: Sequence[str], max_clearance: ClearanceLevel, active_only: bool = True
     ) -> list[DataAssetSpec]: ...

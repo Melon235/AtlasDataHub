@@ -52,6 +52,38 @@ COMPILER_ALLOWED_IMPORTS = (
     "services.control_plane.schemas.physical_names",
 )
 
+KNOWLEDGE_ALLOWED_IMPORTS = (
+    "base64",
+    "binascii",
+    "hashlib",
+    "re",
+    "unicodedata",
+    "collections.abc",
+    "contextlib",
+    "dataclasses",
+    "datetime",
+    "time",
+    "typing",
+    "pydantic",
+    "services.control_plane.repositories.errors",
+    "services.control_plane.repositories.idempotency",
+    "services.control_plane.repositories.protocols",
+    "services.control_plane.schemas.contracts",
+    "services.control_plane.services.governance_service",
+)
+
+CONFLICT_ALLOWED_IMPORTS = (
+    "collections.abc",
+    "datetime",
+    "hashlib",
+    "json",
+    "re",
+    "pydantic",
+    "sqlglot",
+    "sqlglot.errors",
+    "services.control_plane.schemas.contracts",
+)
+
 LINEAGE_ALLOWED_IMPORTS = (
     "__future__",
     "collections",
@@ -161,6 +193,8 @@ def scan_python_file(path: Path, root: Path) -> list[BoundaryViolation]:
         "services/control_plane/schemas/physical_names.py",
     }
     is_lineage = rel_path == "services/control_plane/services/lineage_service.py"
+    is_conflict = rel_path == "services/control_plane/services/conflict_detector.py"
+    is_knowledge = rel_path == "services/control_plane/services/knowledge_sync_service.py"
     is_migration = rel_path.startswith("migrations/")
     if (
         rel_path.startswith("services/control_plane/repositories/")
@@ -173,7 +207,7 @@ def scan_python_file(path: Path, root: Path) -> list[BoundaryViolation]:
     for node in ast.walk(tree):
         if not isinstance(node, (ast.Import, ast.ImportFrom)):
             continue
-        if is_compiler or is_lineage:
+        if is_compiler or is_lineage or is_conflict or is_knowledge:
             modules = (
                 [a.name for a in node.names]
                 if isinstance(node, ast.Import)
@@ -185,6 +219,10 @@ def scan_python_file(path: Path, root: Path) -> list[BoundaryViolation]:
                     if is_lineage
                     else bool(_matches_prefix(module, COMPILER_ALLOWED_IMPORTS))
                 )
+                if is_knowledge:
+                    allowed = module in KNOWLEDGE_ALLOWED_IMPORTS
+                if is_conflict:
+                    allowed = module in CONFLICT_ALLOWED_IMPORTS
                 if is_lineage and isinstance(node, ast.ImportFrom) and module == "networkx":
                     allowed = all(
                         a.name
@@ -200,10 +238,19 @@ def scan_python_file(path: Path, root: Path) -> list[BoundaryViolation]:
                         BoundaryViolation(
                             rel_path,
                             node.lineno,
-                            f"pure {'lineage service' if is_lineage else 'policy compiler'} may not import '{module}'",
+                            f"pure {Path(rel_path).stem.replace('_', ' ')} may not import '{module}'",
                         )
                     )
         targets = _extract_import_targets(node)
+        if (
+            isinstance(node, ast.ImportFrom)
+            and node.level
+            and rel_path.startswith(("services/mcp_clients/", "services/knowledge_sync/"))
+        ):
+            # Resolve package-relative forms such as "from .. import warehouse".
+            package = rel_path.split("/")[: -node.level]
+            base = ".".join([*package, *([node.module] if node.module else [])])
+            targets = (base, *(f"{base}.{alias.name}" for alias in node.names))
         for target in targets:
             forbidden_global = _matches_prefix(target, GLOBAL_FORBIDDEN_PREFIXES)
             if forbidden_global is not None:
@@ -239,7 +286,9 @@ def scan_python_file(path: Path, root: Path) -> list[BoundaryViolation]:
                 break
 
             if (
-                rel_path.startswith("services/data_mcp/")
+                rel_path.startswith(
+                    ("services/data_mcp/", "services/mcp_clients/", "services/knowledge_sync/")
+                )
                 or rel_path.startswith("services/control_plane/services/")
             ) and _matches_prefix(target, ("services.warehouse",)):
                 violations.append(

@@ -40,6 +40,7 @@ from services.control_plane.schemas.contracts import (
     RbacPolicySpec,
     SemanticMetricSpec,
 )
+from services.control_plane.schemas.physical_names import collision_key
 
 
 @dataclass
@@ -233,11 +234,19 @@ class _Bindings(_MemoryCatalog[AssetBindingSpec]):
         )
 
     def find_by_derived_table(self, derived_warehouse_table: str) -> list[AssetBindingSpec]:
+        return [
+            b
+            for b in self.find_by_derived_tables((derived_warehouse_table,))
+            if b.derived_warehouse_table == derived_warehouse_table
+        ]
+
+    def find_by_derived_tables(self, names: Sequence[str]) -> list[AssetBindingSpec]:
+        targets = {collision_key(n) for n in scope_values(names)}
         return sorted(
             (
                 b
                 for b in self._session.state.bindings.values()
-                if b.derived_warehouse_table == derived_warehouse_table
+                if b.derived_warehouse_table and collision_key(b.derived_warehouse_table) in targets
             ),
             key=lambda b: b.binding_id,
         )
@@ -418,6 +427,7 @@ class InMemoryControlPlaneUnitOfWork(ControlPlaneUnitOfWork):
         self._bind(_Session())
 
     def _bind(self, session: _Session) -> None:
+        self._read_only = False
         self._session = session
         self.domains = _Domains(session)
         self.data_assets = _Assets(session)
@@ -435,11 +445,18 @@ class InMemoryControlPlaneUnitOfWork(ControlPlaneUnitOfWork):
         self._bind(_Session(deepcopy(self._base)))
         return self
 
+    def set_read_only(self) -> None:
+        if self._session.snapshot is None:
+            raise TransactionRequiredError("No active snapshot")
+        self._read_only = True
+
     def commit(self) -> None:
         state = self._session.state
         try:
             with self._store._lock:
                 if state != self._base:
+                    if self._read_only:
+                        raise PersistenceError("Cannot publish changes in a read-only snapshot")
                     if self._store._published is not self._base:
                         raise ConcurrentWriteConflictError(
                             "Concurrent write invalidated this snapshot"

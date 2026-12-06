@@ -4,13 +4,18 @@ Strictly enforces zero-trust service-to-service authentication (`aud="atlas-data
 `token_use="internal_mcp"`) before any MCP protocol payload reaches tool execution.
 """
 
+import asyncio
 import json
-from collections.abc import Callable
+import os
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, closing, contextmanager
 from contextvars import ContextVar
 from typing import Any
 
+import psycopg
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
+from starlette.applications import Starlette
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from services.control_plane.auth.jwt_auth import (
@@ -20,7 +25,34 @@ from services.control_plane.auth.jwt_auth import (
     JwtAuthService,
     VerifiedMcpCallContext,
 )
+from services.control_plane.repositories.errors import (
+    EntityNotFoundError,
+    MissingDomainEpochError,
+    PersistenceError,
+    PersistenceNotConfiguredError,
+)
+from services.control_plane.repositories.protocols import ControlPlaneUnitOfWork
+from services.control_plane.repositories.uow import PostgresControlPlaneUnitOfWork
 from services.control_plane.schemas.contracts import McpTargetAudience
+from services.control_plane.services.governance_service import (
+    AuthorizationDeniedError,
+    ScopeValidationError,
+)
+from services.data_mcp import catalog
+from services.data_mcp.cache import SqlCacheBackend
+from services.data_mcp.execution import (
+    ExecutionEngineConfig,
+    GovernedSqlExecutionEngine,
+    GovernedSqlOutcome,
+    SqlAuthorizationDeniedError,
+)
+from services.data_mcp.executor import (
+    PostgresWarehouseReadOnlyExecutor,
+    QueryCancelledError,
+    WarehouseConnection,
+    WarehouseExecutionError,
+    WarehouseReadOnlyExecutor,
+)
 
 _verified_mcp_context_var: ContextVar[VerifiedMcpCallContext | None] = ContextVar(
     "atlas_data_mcp_verified_context",
@@ -161,8 +193,139 @@ async def _send_json_denial(
     )
 
 
-def build_fastmcp_server() -> FastMCP:
-    """Create the FastMCP server instance with DNS-rebinding protection and skeleton tools."""
+@contextmanager
+def _control_uow() -> Iterator[ControlPlaneUnitOfWork]:
+    dsn = os.environ.get("CONTROL_PLANE_POSTGRES_DSN", "").strip()
+    if not dsn:
+        raise PersistenceNotConfiguredError()
+    try:
+        with closing(psycopg.connect(dsn, autocommit=False, connect_timeout=5)) as conn:
+            if conn.info.dbname != "control_plane":
+                raise PersistenceError()
+            with PostgresControlPlaneUnitOfWork(conn) as uow:
+                yield uow
+    except psycopg.Error:
+        raise PersistenceError() from None
+
+
+class _WarehouseUnconfigured(WarehouseExecutionError):
+    reason_code = "WAREHOUSE_UNCONFIGURED"
+
+
+def _warehouse_dsn() -> str:
+    dsn = os.environ.get("WAREHOUSE_RO_POSTGRES_DSN", "").strip()
+    if not dsn:
+        raise _WarehouseUnconfigured()
+    return dsn
+
+
+def _warehouse_connection() -> WarehouseConnection:
+    return psycopg.connect(_warehouse_dsn(), autocommit=False, connect_timeout=5)
+
+
+_DECISION_FIELDS = {
+    "decision_id",
+    "outcome",
+    "retry_class",
+    "violated_rule_id",
+    "applied_limit",
+    "enforced_timeout_ms",
+    "policy_digest",
+}
+
+
+class _ToolRuntime:
+    def __init__(
+        self,
+        uow_factory: catalog.UowFactory | None = None,
+        warehouse_executor: WarehouseReadOnlyExecutor | None = None,
+        sql_cache: SqlCacheBackend | None = None,
+        execution_config: ExecutionEngineConfig | None = None,
+    ) -> None:
+        self.uow = uow_factory if uow_factory is not None else _control_uow
+        self.uses_warehouse_dsn = warehouse_executor is None
+        executor = (
+            warehouse_executor
+            if warehouse_executor is not None
+            else PostgresWarehouseReadOnlyExecutor(_warehouse_connection)
+        )
+        self.engine = GovernedSqlExecutionEngine(self.uow, executor, sql_cache, execution_config)
+        self.closing = False
+        self.pending: set[asyncio.Task[GovernedSqlOutcome]] = set()
+
+    async def execute(
+        self, ctx: VerifiedMcpCallContext, sql: str, domains: list[str] | None, bypass: bool
+    ) -> dict[str, Any]:
+        if self.closing:
+            raise QueryCancelledError()
+        task = asyncio.create_task(
+            self.engine.execute(
+                raw_sql=sql,
+                principal=ctx.principal,
+                trace_id=ctx.trace_id,
+                requested_domains=domains,
+                bypass_cache=bypass,
+            )
+        )
+        self.pending.add(task)
+        try:
+            outcome = await task
+        except asyncio.CancelledError:
+            if self.closing:
+                raise QueryCancelledError() from None
+            raise
+        finally:
+            self.pending.discard(task)
+        if outcome.status == "OK" and self.uses_warehouse_dsn:
+            _warehouse_dsn()  # Also fail closed on a pre-populated external cache hit.
+        return {
+            "status": outcome.status,
+            "reason_code": outcome.reason_code,
+            "cache_status": outcome.cache_status,
+            "decision": outcome.decision.model_dump(mode="json", include=_DECISION_FIELDS),
+            "result": outcome.result.model_dump(mode="json")
+            if outcome.status == "OK" and outcome.result is not None
+            else None,
+        }
+
+    async def shutdown(self) -> None:
+        self.closing = True
+        self.engine.registry.cancel_all()
+        # Includes requests still taking their first snapshot or committing their audit.
+        pending = tuple(self.pending)
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+
+
+async def _reply(
+    ctx: VerifiedMcpCallContext, operation: Awaitable[dict[str, Any]], *, execution: bool = False
+) -> dict[str, Any]:
+    correlation = {"trace_id": ctx.trace_id, "mcp_session_id": ctx.mcp_session_id}
+    try:
+        payload = await operation
+        return {"status": "OK", "reason_code": "OK", **correlation, **payload}
+    except (SqlAuthorizationDeniedError, AuthorizationDeniedError, EntityNotFoundError):
+        status, code = "DENIED", "AUTHORIZATION_DENIED"
+    except ScopeValidationError:
+        status, code = "DENIED", "INVALID_SCOPE"
+    except MissingDomainEpochError:
+        status, code = "ERROR", "INFRASTRUCTURE_OR_EPOCH_FAILURE"
+    except PersistenceNotConfiguredError:
+        status, code = "ERROR", "PERSISTENCE_UNCONFIGURED"
+    except PersistenceError:
+        status, code = "ERROR", "PERSISTENCE_FAILURE"
+    except WarehouseExecutionError as exc:
+        status, code = "ERROR", exc.reason_code
+    except Exception:
+        status, code = "ERROR", "INTERNAL_ERROR"
+    fields = {"decision": None, "cache_status": "BYPASSED", "result": None} if execution else {}
+    return {"status": status, "reason_code": code, **correlation, **fields}
+
+
+def build_fastmcp_server(runtime: _ToolRuntime | None = None) -> FastMCP:
+    """Register the authenticated local catalog and compiled-query tools."""
+    resources = runtime if runtime is not None else _ToolRuntime()
     mcp_server = FastMCP(
         name="atlas-data-mcp",
         instructions=(
@@ -208,13 +371,89 @@ def build_fastmcp_server() -> FastMCP:
             "mcp_session_id": ctx.mcp_session_id,
         }
 
+    @mcp_server.tool()
+    async def list_authorized_assets(
+        requested_domains: list[str] | None = None, query: str | None = None, limit: int = 20
+    ) -> dict[str, Any]:
+        """List active assets and readable columns within the caller's grants."""
+        ctx = get_verified_mcp_context()
+        return await _reply(
+            ctx,
+            asyncio.to_thread(
+                catalog.list_assets,
+                resources.uow,
+                ctx.principal,
+                ctx.trace_id,
+                requested_domains,
+                query,
+                limit,
+            ),
+        )
+
+    @mcp_server.tool()
+    async def describe_asset_schema(asset_id: str) -> dict[str, Any]:
+        """Describe readable columns and verified derived-table bindings of an authorized asset."""
+        ctx = get_verified_mcp_context()
+        return await _reply(
+            ctx,
+            asyncio.to_thread(
+                catalog.describe_asset, resources.uow, ctx.principal, ctx.trace_id, asset_id
+            ),
+        )
+
+    @mcp_server.tool()
+    async def get_metric_definition(domain_id: str, metric_code: str) -> dict[str, Any]:
+        """Read an authorized metric definition and its local governing document reference."""
+        ctx = get_verified_mcp_context()
+        return await _reply(
+            ctx,
+            asyncio.to_thread(
+                catalog.metric_definition,
+                resources.uow,
+                ctx.principal,
+                ctx.trace_id,
+                domain_id,
+                metric_code,
+            ),
+        )
+
+    @mcp_server.tool()
+    async def execute_governed_sql(
+        sql: str, requested_domains: list[str] | None = None, bypass_cache: bool = False
+    ) -> dict[str, Any]:
+        """Compile, audit and execute a bounded read under the caller's current authorization."""
+        ctx = get_verified_mcp_context()
+        return await _reply(
+            ctx, resources.execute(ctx, sql, requested_domains, bypass_cache), execution=True
+        )
+
     return mcp_server
 
 
-def create_data_mcp_app(auth_config: JwtAuthConfig | None = None) -> ASGIApp:
+def create_data_mcp_app(
+    auth_config: JwtAuthConfig | None = None,
+    *,
+    uow_factory: catalog.UowFactory | None = None,
+    warehouse_executor: WarehouseReadOnlyExecutor | None = None,
+    sql_cache: SqlCacheBackend | None = None,
+    execution_config: ExecutionEngineConfig | None = None,
+) -> ASGIApp:
     """Build the Streamable HTTP ASGI app wrapped with Fail-Closed internal JWT verification."""
-    mcp_server = build_fastmcp_server()
+    runtime = _ToolRuntime(uow_factory, warehouse_executor, sql_cache, execution_config)
+    mcp_server = build_fastmcp_server(runtime)
     streamable_app = mcp_server.streamable_http_app()
+
+    transport_lifespan = streamable_app.router.lifespan_context
+
+    @asynccontextmanager
+    async def lifespan(app: Starlette) -> AsyncIterator[None]:
+        async with transport_lifespan(app):
+            try:
+                yield
+            finally:
+                await runtime.shutdown()
+
+    streamable_app.router.lifespan_context = lifespan
 
     def _resolve_auth_service() -> JwtAuthService:
         effective_config = auth_config if auth_config is not None else JwtAuthConfig.from_env()

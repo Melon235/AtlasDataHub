@@ -34,6 +34,24 @@ SCHEMA_FORBIDDEN_PREFIXES = (
     "mcp",
 )
 
+# This module processes untrusted SQL. Admit only its pure dependencies so new I/O
+# SDKs and transitive imports of application hosts also require explicit review.
+COMPILER_ALLOWED_IMPORTS = (
+    "__future__",
+    "collections",
+    "dataclasses",
+    "datetime",
+    "hashlib",
+    "json",
+    "re",
+    "types",
+    "typing",
+    "pydantic",
+    "sqlglot",
+    "services.control_plane.schemas.contracts",
+    "services.control_plane.schemas.physical_names",
+)
+
 MIGRATION_FORBIDDEN_PREFIXES = (
     "fastapi",
     "starlette",
@@ -120,6 +138,10 @@ def scan_python_file(path: Path, root: Path) -> list[BoundaryViolation]:
     violations: list[BoundaryViolation] = []
     is_production = rel_path.startswith("services/")
     is_schema = rel_path.startswith("services/control_plane/schemas/")
+    is_compiler = rel_path in {
+        "services/data_mcp/policy_compiler.py",
+        "services/control_plane/schemas/physical_names.py",
+    }
     is_migration = rel_path.startswith("migrations/")
     if (
         rel_path.startswith("services/control_plane/repositories/")
@@ -132,6 +154,21 @@ def scan_python_file(path: Path, root: Path) -> list[BoundaryViolation]:
     for node in ast.walk(tree):
         if not isinstance(node, (ast.Import, ast.ImportFrom)):
             continue
+        if is_compiler:
+            modules = (
+                [a.name for a in node.names]
+                if isinstance(node, ast.Import)
+                else [node.module or ""]
+            )
+            for module in modules:
+                if (isinstance(node, ast.ImportFrom) and node.level) or not _matches_prefix(
+                    module, COMPILER_ALLOWED_IMPORTS
+                ):
+                    violations.append(
+                        BoundaryViolation(
+                            rel_path, node.lineno, f"pure policy compiler may not import '{module}'"
+                        )
+                    )
         targets = _extract_import_targets(node)
         for target in targets:
             forbidden_global = _matches_prefix(target, GLOBAL_FORBIDDEN_PREFIXES)

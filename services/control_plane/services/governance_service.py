@@ -18,7 +18,9 @@ from services.control_plane.repositories.errors import (
     ConcurrentWriteConflictError,
     EntityNotFoundError,
     IdempotencyConflictError,
-    PersistenceError,
+)
+from services.control_plane.repositories.errors import (
+    PersistenceNotConfiguredError as PersistenceNotConfiguredError,
 )
 from services.control_plane.repositories.idempotency import IdempotencyRecord
 from services.control_plane.repositories.protocols import ControlPlaneUnitOfWork, MutableRepository
@@ -48,10 +50,6 @@ class AuthorizationDeniedError(Exception):
 
 
 class ScopeValidationError(Exception):
-    pass
-
-
-class PersistenceNotConfiguredError(PersistenceError):
     pass
 
 

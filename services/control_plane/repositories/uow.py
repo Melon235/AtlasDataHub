@@ -86,6 +86,12 @@ class PostgresControlPlaneUnitOfWork(ControlPlaneUnitOfWork):
         self._entered = self._lease.active = True
         return self
 
+    def set_read_only(self) -> None:
+        if not self._lease.active:
+            raise TransactionRequiredError("No active snapshot")
+        with database_errors(), self._connection.cursor(row_factory=dict_row) as cursor:
+            cursor.execute(sql.SQL("SET TRANSACTION READ ONLY"), ())
+
     def commit(self) -> None:
         if not self._lease.active:
             raise TransactionRequiredError("No transaction to commit")

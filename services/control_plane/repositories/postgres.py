@@ -39,6 +39,7 @@ from services.control_plane.schemas.contracts import (
     RbacPolicySpec,
     SemanticMetricSpec,
 )
+from services.control_plane.schemas.physical_names import NAME_FROM, NAME_TO, collision_key
 
 
 class RowCursor(Protocol):
@@ -274,6 +275,14 @@ class PostgresAssetBindingRepository(_CatalogTable[AssetBindingSpec]):
     def list_by_domains(self, domains: Sequence[str]) -> list[AssetBindingSpec]:
         return self._select(
             sql.SQL("WHERE domain_id = ANY(%s) ORDER BY binding_id"), (scope_values(domains),)
+        )
+
+    def find_by_derived_tables(self, names: Sequence[str]) -> list[AssetBindingSpec]:
+        return self._select(
+            sql.SQL(
+                "WHERE translate(derived_warehouse_table, {}, {}) = ANY(%s) ORDER BY binding_id"
+            ).format(sql.Literal(NAME_FROM), sql.Literal(NAME_TO)),
+            ([collision_key(n) for n in scope_values(names)],),
         )
 
     def find_by_derived_table(self, derived_warehouse_table: str) -> list[AssetBindingSpec]:

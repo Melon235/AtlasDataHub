@@ -5,6 +5,10 @@ class PersistenceError(RuntimeError):
     """A persistence operation could not safely complete."""
 
 
+class PersistenceNotConfiguredError(PersistenceError):
+    """No control-plane connection was configured."""
+
+
 class EntityNotFoundError(PersistenceError):
     """A required entity or referenced parent is missing."""
 

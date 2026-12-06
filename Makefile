@@ -1,0 +1,56 @@
+export PATH := $(HOME)/.local/bin:$(HOME)/.cargo/bin:$(PATH)
+
+UV ?= uv
+UV_RUN_OFFLINE := UV_OFFLINE=1 $(UV) run --frozen --offline
+ATLAS_ENV_FILE ?= deploy/.env
+COMPOSE_FILE := deploy/docker-compose.yml
+
+.PHONY: setup format format-check lint typecheck architecture-check test verify \
+	infra-up-core infra-up-rag infra-up-orchestrator infra-up-full infra-down migrate
+
+setup:
+	$(UV) sync
+
+format:
+	$(UV_RUN_OFFLINE) ruff format services migrations scripts tests
+
+format-check:
+	$(UV_RUN_OFFLINE) ruff format --check services migrations scripts tests
+
+lint:
+	$(UV_RUN_OFFLINE) ruff check services migrations scripts tests
+
+typecheck:
+	$(UV_RUN_OFFLINE) mypy services migrations scripts tests
+
+architecture-check:
+	$(UV_RUN_OFFLINE) python scripts/check_import_boundaries.py
+	$(UV_RUN_OFFLINE) python scripts/check_forbidden_tracked_files.py
+
+test:
+	$(UV_RUN_OFFLINE) pytest
+
+verify:
+	$(MAKE) format-check
+	$(MAKE) lint
+	$(MAKE) typecheck
+	$(MAKE) architecture-check
+	$(MAKE) test
+
+infra-up-core:
+	docker compose --env-file "$(ATLAS_ENV_FILE)" -f "$(COMPOSE_FILE)" --profile core up -d
+
+infra-up-rag:
+	docker compose --env-file "$(ATLAS_ENV_FILE)" -f "$(COMPOSE_FILE)" --profile rag up -d
+
+infra-up-orchestrator:
+	docker compose --env-file "$(ATLAS_ENV_FILE)" -f "$(COMPOSE_FILE)" --profile orchestrator up -d
+
+infra-up-full:
+	docker compose --env-file "$(ATLAS_ENV_FILE)" -f "$(COMPOSE_FILE)" --profile full up -d
+
+infra-down:
+	docker compose --env-file "$(ATLAS_ENV_FILE)" -f "$(COMPOSE_FILE)" --profile full down
+
+migrate:
+	$(UV) run --env-file "$(ATLAS_ENV_FILE)" --frozen alembic upgrade head

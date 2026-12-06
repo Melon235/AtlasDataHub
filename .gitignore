@@ -1,0 +1,52 @@
+# Python & uv
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+
+# Tool caches
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# Environment & secrets (NEVER commit)
+.env
+.env.*
+!/.env.example
+deploy/.env
+deploy/.env.*
+!deploy/.env.example
+
+# Runtime volumes, logs & model weights
+postgres_data/
+redis_data/
+etcd_data/
+minio_data/
+milvus_data/
+shared_knowledge/
+logs/
+traces/
+runtime/
+*.ckpt
+*.gguf
+*.onnx
+*.pt
+*.pth
+*.safetensors
+
+# Local credentials and runtime logs
+.aws/
+.codex/
+*.log
+
+# IDE
+.idea/
+.vscode/

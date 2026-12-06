@@ -1,0 +1,274 @@
+name: atlas-datahub
+
+# 4-Profile Enterprise Topology (ADR-003 Pure Local Boundary — Zero External Web Search):
+#   - core:         postgres (17.8), redis (8.2.10), control-plane, data-mcp
+#   - rag:          postgres, redis, etcd (v3.5.25), minio, milvus (v2.6.20), atlasrag-mcp
+#   - orchestrator: postgres, redis, dagster-webserver, dagster-daemon
+#   - full:         all services above with bounded single-host memory limits
+
+services:
+  postgres:
+    image: postgres:17.8-alpine
+    profiles: ["core", "rag", "orchestrator", "full"]
+    restart: unless-stopped
+    mem_limit: 1536m
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_USER: "${POSTGRES_USER:-atlas_admin}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
+      WAREHOUSE_RO_PASSWORD: "${WAREHOUSE_RO_PASSWORD:?WAREHOUSE_RO_PASSWORD is required}"
+    ports:
+      - "${ATLAS_BIND_HOST:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init-db.sql:/docker-entrypoint-initdb.d/01-init-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d control_plane"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks:
+      - atlas_internal
+
+  redis:
+    image: redis:8.2.10-alpine
+    profiles: ["core", "rag", "orchestrator", "full"]
+    restart: unless-stopped
+    mem_limit: 512m
+    command:
+      - redis-server
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+    ports:
+      - "${ATLAS_BIND_HOST:-127.0.0.1}:${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks:
+      - atlas_internal
+
+  control-plane:
+    image: python:3.11-slim
+    profiles: ["core", "full"]
+    restart: unless-stopped
+    mem_limit: 512m
+    working_dir: /workspace
+    command:
+      - uvicorn
+      - services.control_plane.main:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8100"
+    environment:
+      CONTROL_PLANE_POSTGRES_DSN: "postgresql://${POSTGRES_USER:-atlas_admin}:${POSTGRES_PASSWORD}@postgres:5432/control_plane"
+      ATLAS_JWT_SECRET: "${ATLAS_JWT_SECRET:?ATLAS_JWT_SECRET is required}"
+      ATLAS_JWT_ISSUER: "${ATLAS_JWT_ISSUER:-atlas-control-plane}"
+      ATLAS_DEMO_AUTH_ENABLED: "${ATLAS_DEMO_AUTH_ENABLED:-false}"
+      DATA_MCP_URL: "http://data-mcp:8101/mcp"
+      ATLASRAG_MCP_URL: "http://atlasrag-mcp:8102/mcp"
+    ports:
+      - "${ATLAS_BIND_HOST:-127.0.0.1}:${CONTROL_PLANE_PORT:-8100}:8100"
+    volumes:
+      - ..:/workspace:ro
+      - shared_knowledge:/var/lib/atlas/shared_knowledge
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - atlas_internal
+
+  data-mcp:
+    image: python:3.11-slim
+    profiles: ["core", "full"]
+    restart: unless-stopped
+    mem_limit: 512m
+    working_dir: /workspace
+    command:
+      - uvicorn
+      - services.data_mcp.server:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8101"
+    environment:
+      WAREHOUSE_RO_POSTGRES_DSN: "postgresql://warehouse_ro:${WAREHOUSE_RO_PASSWORD}@postgres:5432/warehouse"
+      CONTROL_PLANE_POSTGRES_DSN: "postgresql://${POSTGRES_USER:-atlas_admin}:${POSTGRES_PASSWORD}@postgres:5432/control_plane"
+      ATLAS_JWT_SECRET: "${ATLAS_JWT_SECRET:?ATLAS_JWT_SECRET is required}"
+      ATLAS_JWT_ISSUER: "${ATLAS_JWT_ISSUER:-atlas-control-plane}"
+    ports:
+      - "${ATLAS_BIND_HOST:-127.0.0.1}:${DATA_MCP_PORT:-8101}:8101"
+    volumes:
+      - ..:/workspace:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - atlas_internal
+
+  etcd:
+    image: quay.io/coreos/etcd:v3.5.25
+    profiles: ["rag", "full"]
+    restart: unless-stopped
+    mem_limit: 512m
+    environment:
+      ETCD_AUTO_COMPACTION_MODE: revision
+      ETCD_AUTO_COMPACTION_RETENTION: "1000"
+      ETCD_QUOTA_BACKEND_BYTES: "4294967296"
+      ETCD_SNAPSHOT_COUNT: "50000"
+    command:
+      - etcd
+      - --advertise-client-urls=http://etcd:2379
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --data-dir=/etcd
+    volumes:
+      - etcd_data:/etcd
+    healthcheck:
+      test: ["CMD", "etcdctl", "endpoint", "health"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    networks:
+      - atlas_internal
+
+  minio:
+    image: minio/minio:RELEASE.2024-12-18T13-15-44Z
+    profiles: ["rag", "full"]
+    restart: unless-stopped
+    mem_limit: 1g
+    environment:
+      MINIO_ROOT_USER: "${MINIO_ROOT_USER:?MINIO_ROOT_USER is required}"
+      MINIO_ROOT_PASSWORD: "${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required}"
+    command: ["server", "/minio_data", "--console-address", ":9001"]
+    volumes:
+      - minio_data:/minio_data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    networks:
+      - atlas_internal
+
+  milvus:
+    image: milvusdb/milvus:v2.6.20
+    profiles: ["rag", "full"]
+    restart: unless-stopped
+    mem_limit: 4g
+    command: ["milvus", "run", "standalone"]
+    security_opt:
+      - seccomp:unconfined
+    environment:
+      ETCD_ENDPOINTS: etcd:2379
+      MINIO_ADDRESS: minio:9000
+      MINIO_ACCESS_KEY_ID: "${MINIO_ROOT_USER:?MINIO_ROOT_USER is required}"
+      MINIO_SECRET_ACCESS_KEY: "${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required}"
+      MINIO_REGION: us-east-1
+    ports:
+      - "${ATLAS_BIND_HOST:-127.0.0.1}:${MILVUS_PORT:-19530}:19530"
+      - "${ATLAS_BIND_HOST:-127.0.0.1}:${MILVUS_HEALTH_PORT:-9091}:9091"
+    volumes:
+      - milvus_data:/var/lib/milvus
+    depends_on:
+      etcd:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 10s
+      start_period: 90s
+      timeout: 5s
+      retries: 20
+    networks:
+      - atlas_internal
+
+  atlasrag-mcp:
+    image: python:3.11-slim
+    profiles: ["rag", "full"]
+    restart: unless-stopped
+    mem_limit: 4g
+    working_dir: /atlasrag
+    command: ["atlasrag", "serve", "--host", "0.0.0.0", "--port", "8102"]
+    environment:
+      ATLASRAG_POSTGRES_DSN: "postgresql://${POSTGRES_USER:-atlas_admin}:${POSTGRES_PASSWORD}@postgres:5432/atlasrag"
+      REDIS_URL: "redis://redis:6379/0"
+      MILVUS_URI: "http://milvus:19530"
+      ATLAS_JWT_SECRET: "${ATLAS_JWT_SECRET:?ATLAS_JWT_SECRET is required}"
+      ATLAS_JWT_ISSUER: "${ATLAS_JWT_ISSUER:-atlas-control-plane}"
+      HF_HUB_OFFLINE: "1"
+    ports:
+      - "${ATLAS_BIND_HOST:-127.0.0.1}:${ATLASRAG_MCP_PORT:-8102}:8102"
+    volumes:
+      - ../../AtlasRAG:/atlasrag:ro
+      - shared_knowledge:/var/lib/atlas/shared_knowledge:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      milvus:
+        condition: service_healthy
+    networks:
+      - atlas_internal
+
+  dagster-webserver:
+    image: python:3.11-slim
+    profiles: ["orchestrator", "full"]
+    restart: unless-stopped
+    mem_limit: 1g
+    working_dir: /workspace
+    command: ["sh", "-c", "echo 'Dagster webserver Stage 0B skeleton placeholder' && sleep infinity"]
+    environment:
+      DAGSTER_POSTGRES_DSN: "postgresql://${POSTGRES_USER:-atlas_admin}:${POSTGRES_PASSWORD}@postgres:5432/dagster"
+      WAREHOUSE_POSTGRES_DSN: "postgresql://${POSTGRES_USER:-atlas_admin}:${POSTGRES_PASSWORD}@postgres:5432/warehouse"
+    ports:
+      - "${ATLAS_BIND_HOST:-127.0.0.1}:${DAGSTER_PORT:-3000}:3000"
+    volumes:
+      - ..:/workspace:ro
+      - shared_knowledge:/var/lib/atlas/shared_knowledge
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - atlas_internal
+
+  dagster-daemon:
+    image: python:3.11-slim
+    profiles: ["orchestrator", "full"]
+    restart: unless-stopped
+    mem_limit: 1g
+    working_dir: /workspace
+    command: ["sh", "-c", "echo 'Dagster daemon Stage 0B skeleton placeholder' && sleep infinity"]
+    environment:
+      DAGSTER_POSTGRES_DSN: "postgresql://${POSTGRES_USER:-atlas_admin}:${POSTGRES_PASSWORD}@postgres:5432/dagster"
+      WAREHOUSE_POSTGRES_DSN: "postgresql://${POSTGRES_USER:-atlas_admin}:${POSTGRES_PASSWORD}@postgres:5432/warehouse"
+    volumes:
+      - ..:/workspace:ro
+      - shared_knowledge:/var/lib/atlas/shared_knowledge
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - atlas_internal
+
+networks:
+  atlas_internal:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  etcd_data:
+  minio_data:
+  milvus_data:
+  shared_knowledge:

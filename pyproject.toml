@@ -1,0 +1,69 @@
+[project]
+name = "atlas-datahub"
+version = "0.1.0"
+description = "AI-Native lightweight multi-domain data and knowledge management middle platform."
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+license = "MIT"
+dependencies = [
+    "mcp>=1.9,<2.0",
+    "fastapi>=0.141.0,<1.0.0",
+    "uvicorn>=0.34.0,<1.0.0",
+    "httpx>=0.28.0,<1.0.0",
+    "pydantic>=2.10.0,<3.0.0",
+    "sqlglot>=25.0.0,<30.0.0",
+    "networkx>=3.2.0,<4.0.0",
+    "langgraph>=1.0.0,<2.0.0",
+    "pyjwt>=2.9.0,<3.0.0",
+    "alembic>=1.14.0,<2.0.0",
+    "sqlalchemy>=2.0.36,<3.0.0",
+    "psycopg[binary,pool]>=3.2.0,<4.0.0",
+]
+
+[dependency-groups]
+dev = [
+    "ruff>=0.16.0,<1.0.0",
+    "mypy>=1.15.0,<2.0.0",
+    "pytest>=9.0.0,<10.0.0",
+    "pytest-asyncio>=1.0.0,<2.0.0",
+    "pytest-cov>=6.0.0,<8.0.0",
+]
+
+[build-system]
+requires = ["setuptools>=75.0.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["services*"]
+namespaces = false
+
+[tool.pytest.ini_options]
+addopts = [
+    "--strict-config",
+    "--strict-markers",
+    "-ra",
+    "-m",
+    "not integration",
+]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "integration: requires explicitly opted-in local Docker infrastructure",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP", "B"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unused_configs = true
+explicit_package_bases = true
+files = ["services", "migrations", "scripts", "tests"]

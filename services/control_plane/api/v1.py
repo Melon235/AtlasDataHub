@@ -1,0 +1,205 @@
+"""Authenticated versioned control plane routes."""
+
+from collections.abc import Callable, Iterator
+from typing import Annotated, TypeVar
+
+from fastapi import APIRouter, Depends, Header, Query, Response
+
+from services.control_plane.schemas.contracts import (
+    AssetBindingSpec,
+    AssetQualitySnapshot,
+    AuditTraceRecord,
+    ClearanceLevel,
+    DataAssetSpec,
+    DomainSpec,
+    Principal,
+    RbacPolicySpec,
+    SemanticMetricSpec,
+)
+from services.control_plane.services.governance_service import (
+    GOVERNANCE_WRITE_ROLES,
+    AuthorizationDeniedError,
+    ControlPlaneGovernanceService,
+    ScopeValidationError,
+    WriteResult,
+)
+
+T = TypeVar("T")
+
+
+def _write_response(response: Response, result: WriteResult[T]) -> WriteResult[T]:
+    response.headers["X-Idempotent-Replay"] = "true" if result.idempotent_replay else "false"
+    return result
+
+
+def governance_router(
+    require_principal: Callable[[str | None], Principal],
+    get_service: Callable[[], Iterator[ControlPlaneGovernanceService]],
+) -> APIRouter:
+    router = APIRouter(prefix="/api/v1")
+
+    def scoped_principal(
+        principal: Annotated[Principal, Depends(require_principal)],
+        requested_domains: Annotated[list[str] | None, Query()] = None,
+        requested_max_clearance: ClearanceLevel | None = None,
+    ) -> Principal:
+        try:
+            domains = principal.resolve_effective_domains(requested_domains)
+        except ValueError as exc:
+            raise AuthorizationDeniedError from exc
+        return principal.model_copy(
+            update={
+                "authorized_domains": domains,
+                "clearance": principal.clearance.cap_at(requested_max_clearance),
+            }
+        )
+
+    Caller = Annotated[Principal, Depends(scoped_principal)]
+
+    def write_principal(principal: Caller) -> Principal:
+        if GOVERNANCE_WRITE_ROLES.isdisjoint(principal.roles):
+            raise AuthorizationDeniedError
+        return principal
+
+    Writer = Annotated[Principal, Depends(write_principal)]
+    Service = Annotated[ControlPlaneGovernanceService, Depends(get_service)]
+    Trace = Annotated[str | None, Header(alias="X-Trace-Id")]
+
+    @router.get("/domains")
+    def domains(principal: Caller, service: Service, active_only: bool = True) -> list[DomainSpec]:
+        return service.list_domains(principal, active_only)
+
+    @router.get("/domains/epochs")
+    def epochs(principal: Caller, service: Service) -> dict[str, int]:
+        return service.get_domain_epochs(principal)
+
+    @router.get("/assets")
+    def assets(
+        principal: Caller, service: Service, active_only: bool = True
+    ) -> list[DataAssetSpec]:
+        return service.list_assets(principal, active_only=active_only)
+
+    @router.get("/assets/search")
+    def search(principal: Caller, service: Service, q: str, limit: int = 20) -> list[DataAssetSpec]:
+        return service.search_catalog(principal, q, limit=limit)
+
+    @router.get("/assets/{asset_id}")
+    def get_asset(principal: Caller, service: Service, asset_id: str) -> DataAssetSpec:
+        return service.get_asset(principal, asset_id)
+
+    @router.get("/bindings")
+    def bindings(
+        principal: Caller, service: Service, asset_id: str | None = None
+    ) -> list[AssetBindingSpec]:
+        return service.list_bindings(principal, asset_id)
+
+    @router.get("/metrics")
+    def metrics(principal: Caller, service: Service) -> list[SemanticMetricSpec]:
+        return service.list_metrics(principal)
+
+    @router.get("/metrics/{domain_id}/{metric_code}")
+    def metric(
+        principal: Caller, service: Service, domain_id: str, metric_code: str
+    ) -> SemanticMetricSpec:
+        return service.get_metric_by_code(principal, domain_id, metric_code)
+
+    @router.get("/policies")
+    def policies(
+        principal: Caller, service: Service, active_only: bool = True
+    ) -> list[RbacPolicySpec]:
+        return service.list_policies(principal, active_only=active_only)
+
+    @router.get("/quality/{asset_id}")
+    def snapshots(
+        principal: Caller, service: Service, asset_id: str, limit: int = 20
+    ) -> list[AssetQualitySnapshot]:
+        return service.list_quality_snapshots(principal, asset_id, limit)
+
+    @router.get("/quality/{asset_id}/latest")
+    def latest(principal: Caller, service: Service, asset_id: str) -> AssetQualitySnapshot:
+        return service.get_latest_quality_snapshot(principal, asset_id)
+
+    @router.get("/audit")
+    def audits(principal: Caller, service: Service, limit: int = 50) -> list[AuditTraceRecord]:
+        return service.list_audit_traces(principal, limit)
+
+    @router.get("/audit/{trace_id}")
+    def get_audit(principal: Caller, service: Service, trace_id: str) -> AuditTraceRecord:
+        return service.get_audit_trace(principal, trace_id)
+
+    @router.post("/quality")
+    def append(
+        response: Response,
+        principal: Writer,
+        service: Service,
+        item: AssetQualitySnapshot,
+        trace: Trace = None,
+    ) -> WriteResult[AssetQualitySnapshot]:
+        return _write_response(response, service.append_quality_snapshot(principal, item, trace))
+
+    @router.put("/domains/{domain_id}")
+    def put_domain(
+        response: Response,
+        principal: Writer,
+        service: Service,
+        domain_id: str,
+        item: DomainSpec,
+        trace: Trace = None,
+    ) -> WriteResult[DomainSpec]:
+        if domain_id != item.domain_id:
+            raise ScopeValidationError
+        return _write_response(response, service.upsert_domain(principal, item, trace))
+
+    @router.put("/assets/{asset_id}")
+    def put_asset(
+        response: Response,
+        principal: Writer,
+        service: Service,
+        asset_id: str,
+        item: DataAssetSpec,
+        trace: Trace = None,
+    ) -> WriteResult[DataAssetSpec]:
+        if asset_id != item.asset_id:
+            raise ScopeValidationError
+        return _write_response(response, service.upsert_asset(principal, item, trace))
+
+    @router.put("/bindings/{binding_id}")
+    def put_binding(
+        response: Response,
+        principal: Writer,
+        service: Service,
+        binding_id: str,
+        item: AssetBindingSpec,
+        trace: Trace = None,
+    ) -> WriteResult[AssetBindingSpec]:
+        if binding_id != item.binding_id:
+            raise ScopeValidationError
+        return _write_response(response, service.upsert_binding(principal, item, trace))
+
+    @router.put("/metrics/{metric_id}")
+    def put_metric(
+        response: Response,
+        principal: Writer,
+        service: Service,
+        metric_id: str,
+        item: SemanticMetricSpec,
+        trace: Trace = None,
+    ) -> WriteResult[SemanticMetricSpec]:
+        if metric_id != item.metric_id:
+            raise ScopeValidationError
+        return _write_response(response, service.upsert_metric(principal, item, trace))
+
+    @router.put("/policies/{policy_id}")
+    def put_policy(
+        response: Response,
+        principal: Writer,
+        service: Service,
+        policy_id: str,
+        item: RbacPolicySpec,
+        trace: Trace = None,
+    ) -> WriteResult[RbacPolicySpec]:
+        if policy_id != item.policy_id:
+            raise ScopeValidationError
+        return _write_response(response, service.upsert_policy(principal, item, trace))
+
+    return router

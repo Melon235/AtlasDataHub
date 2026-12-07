@@ -7,12 +7,15 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, R
 from fastapi.routing import APIRoute
 from starlette.types import Message
 
+from services.assistant.service import AssistantOrchestrationService
+from services.assistant.state import AssistantQueryRequest, AssistantQueryResponse
 from services.control_plane.schemas.contracts import (
     AssetBindingSpec,
     AssetQualitySnapshot,
     AuditTraceRecord,
     ClearanceLevel,
     DataAssetSpec,
+    DomainSlug,
     DomainSpec,
     LineageSubgraph,
     Principal,
@@ -55,6 +58,7 @@ def governance_router(
     get_service: Callable[[], ControlPlaneGovernanceService],
     get_swap_service: Callable[[], ShadowSwapService],
     get_knowledge_service: Callable[[], KnowledgeSyncService],
+    get_assistant_service: Callable[[], AssistantOrchestrationService],
 ) -> APIRouter:
     router = APIRouter(prefix="/api/v1")
 
@@ -85,39 +89,72 @@ def governance_router(
     Service = Annotated[ControlPlaneGovernanceService, Depends(get_service)]
     Trace = Annotated[str | None, Header(alias="X-Trace-Id")]
 
+    async def assistant_query(
+        principal: Annotated[Principal, Depends(require_principal)],
+        payload: AssistantQueryRequest,
+        requested_domains: Annotated[list[DomainSlug] | None, Query()] = None,
+        requested_max_clearance: ClearanceLevel | None = None,
+        trace: Trace = None,
+    ) -> AssistantQueryResponse:
+        try:
+            scoped = scoped_principal(principal, requested_domains, requested_max_clearance)
+        except AuthorizationDeniedError:
+            await get_assistant_service().record_denied_scope(
+                principal, trace, tuple(requested_domains or ())
+            )
+            raise
+        return await get_assistant_service().query(scoped, payload, trace)
+
     def ingest_writer(principal: Caller) -> Principal:
         if KNOWLEDGE_INGEST_ROLES.isdisjoint(principal.roles):
             raise AuthorizationDeniedError
         return principal
 
-    class IngestRoute(APIRoute):
+    class BoundedBodyRoute(APIRoute):
+        wire_limit = 256 * 1024
+        overflow_reason = "ASSISTANT_BODY_TOO_LARGE"
+
+        def authorize_body(self, req: Request) -> Principal:
+            return require_principal(req.headers.get("authorization"))
+
         def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
             handle = super().get_route_handler()
 
             async def guarded(req: Request) -> Response:
                 # FastAPI normally buffers and parses the body before running dependencies.
-                ingest_writer(require_principal(req.headers.get("authorization")))
+                self.authorize_body(req)
                 length = req.headers.get("content-length")
                 if length is not None and (
                     not length.isascii()
                     or not length.isdecimal()
                     or len(length) > 19
-                    or int(length) > _INGEST_WIRE_LIMIT
+                    or int(length) > self.wire_limit
                 ):
-                    raise HTTPException(413, "INGEST_BODY_TOO_LARGE")
-                remaining = _INGEST_WIRE_LIMIT
+                    raise HTTPException(413, self.overflow_reason)
+                remaining = self.wire_limit
 
                 async def receive() -> Message:
                     nonlocal remaining
                     message = await req.receive()
                     remaining -= len(message.get("body", b""))
                     if remaining < 0:
-                        raise HTTPException(413, "INGEST_BODY_TOO_LARGE")
+                        raise HTTPException(413, self.overflow_reason)
                     return message
 
                 return await handle(Request(req.scope, receive=receive))
 
             return guarded
+
+    router.add_api_route(
+        "/assistant/query", assistant_query, methods=["POST"], route_class_override=BoundedBodyRoute
+    )
+
+    class IngestRoute(BoundedBodyRoute):
+        wire_limit = _INGEST_WIRE_LIMIT
+        overflow_reason = "INGEST_BODY_TOO_LARGE"
+
+        def authorize_body(self, req: Request) -> Principal:
+            return ingest_writer(super().authorize_body(req))
 
     def ingest(
         principal: Annotated[Principal, Depends(ingest_writer)],

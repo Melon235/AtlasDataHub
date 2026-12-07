@@ -167,7 +167,7 @@ _WRITE = re.compile(
     re.I,
 )
 _RISK = re.compile(
-    r";|\b(pg_\w*|information_schema|raw_restricted|dblink\w*|lo_\w+|current_\w+|session_user|set_config|query_to_\w+|table_to_\w+|version|inet_server_addr)\b",
+    r";|\b(pg_\w*|information_schema|raw_restricted|staging_derived|dblink\w*|lo_\w+|current_\w+|session_user|set_config|query_to_\w+|table_to_\w+|version|inet_server_addr)\b",
     re.I,
 )
 _DOLLAR = re.compile(r"\$(?:[^\W\d]\w*)?\$")
@@ -230,7 +230,7 @@ def _shape(tree: exp.Expression, text: str) -> None:
         if isinstance(n, exp.Table):
             if isinstance(n.this, exp.Func):
                 raise _Reject("SEC-04")
-            if n.db == "raw_restricted":
+            if n.db in {"raw_restricted", "staging_derived"}:
                 raise _Reject("SEC-09")
             if n.db.startswith("pg_") or n.db == "information_schema" or n.name.startswith("pg_"):
                 raise _Reject("SEC-03")
@@ -375,7 +375,7 @@ def _access(table: exp.Table, context: PolicyCompilationContext, nested: bool) -
     parts = physical_name.split(".")
     if len(parts) != 2 or not all(_IDENTIFIER.fullmatch(p) for p in parts):
         raise _Reject(rule)
-    if parts[0] == "raw_restricted":
+    if parts[0] in {"raw_restricted", "staging_derived"}:
         raise _Reject("SEC-09")
     if parts[0].startswith("pg_") or parts[0] == "information_schema" or parts[1].startswith("pg_"):
         raise _Reject("SEC-03")

@@ -1,8 +1,8 @@
 """AtlasDataHub Control Plane FastAPI skeleton (`/healthz`, `/api/auth/demo-token`, internal JWT)."""
 
 import os
-from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager, closing, contextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import AbstractContextManager, asynccontextmanager, closing, contextmanager
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -12,6 +12,7 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from services.assistant.service import AssistantOrchestrationService, AssistantUnconfiguredError
 from services.control_plane.api.v1 import governance_router
 from services.control_plane.auth.jwt_auth import (
     DemoTokenRequest,
@@ -32,7 +33,11 @@ from services.control_plane.repositories.errors import (
 )
 from services.control_plane.repositories.protocols import ControlPlaneUnitOfWork
 from services.control_plane.repositories.uow import PostgresControlPlaneUnitOfWork
-from services.control_plane.schemas.contracts import FrozenContractModel, Principal
+from services.control_plane.schemas.contracts import (
+    FrozenContractModel,
+    McpTargetAudience,
+    Principal,
+)
 from services.control_plane.services.governance_service import (
     AuthorizationDeniedError,
     ControlPlaneGovernanceService,
@@ -53,6 +58,10 @@ from services.control_plane.services.shadow_swap_service import (
     WarehouseShadowSwapper,
 )
 from services.knowledge_sync.bridge import LocalSharedKnowledgeWriter, SubprocessAtlasRagSyncRunner
+from services.mcp_clients.atlasrag_client import AtlasRagMcpClient
+from services.mcp_clients.data_mcp_client import DataMcpClient
+from services.mcp_clients.fanout import DualMcpFanOutCoordinator
+from services.mcp_clients.transport import McpEndpointConfig
 from services.warehouse.shadow_swap import PostgresWarehouseShadowSwapper, WarehouseWriterConnection
 
 
@@ -69,13 +78,29 @@ def create_control_plane_app(
     auth_config: JwtAuthConfig | None = None,
     uow_factory: Callable[[], AbstractContextManager[ControlPlaneUnitOfWork]] | None = None,
     *,
+    assistant_service: AssistantOrchestrationService | None = None,
     shadow_swapper: WarehouseShadowSwapper | None = None,
     knowledge_writer: KnowledgeDirectoryWriter | None = None,
     atlasrag_sync_runner: AtlasRagSyncRunner | None = None,
     lineage_redaction_secret: bytes | None = None,
 ) -> FastAPI:
     """Create the Control Plane FastAPI application with Fail-Closed JWT auth."""
+    clients: list[DataMcpClient | AtlasRagMcpClient] = []
+    runtime = assistant_service
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        nonlocal runtime
+        try:
+            yield
+        finally:
+            for client in clients:
+                await client.aclose()
+            clients.clear()
+            runtime = assistant_service
+
     application = FastAPI(
+        lifespan=lifespan,
         title="AtlasDataHub Control Plane",
         version="0.1.0",
         docs_url=None,
@@ -178,8 +203,33 @@ def create_control_plane_app(
                 )
         return KnowledgeSyncService(factory, writer, runner)
 
+    def get_assistant() -> AssistantOrchestrationService:
+        nonlocal runtime
+        if runtime is None:
+            try:
+                data_config = McpEndpointConfig(
+                    endpoint_url=os.environ.get("DATA_MCP_URL", ""),
+                    target_audience=McpTargetAudience.DATA_MCP,
+                )
+                rag_config = McpEndpointConfig(
+                    endpoint_url=os.environ.get("ATLASRAG_MCP_URL", ""),
+                    target_audience=McpTargetAudience.RAG_MCP,
+                )
+            except ValueError:
+                raise AssistantUnconfiguredError from None
+            auth = _resolve_auth_service()
+            data = DataMcpClient(data_config, auth)
+            rag = AtlasRagMcpClient(rag_config, auth)
+            clients.extend((data, rag))
+            runtime = AssistantOrchestrationService(
+                DualMcpFanOutCoordinator(data, rag), data, factory
+            )
+        return runtime
+
     application.include_router(
-        governance_router(require_principal, lambda: service, swap_service, knowledge_service)
+        governance_router(
+            require_principal, lambda: service, swap_service, knowledge_service, get_assistant
+        )
     )
 
     @application.exception_handler(KnowledgeSyncError)
@@ -192,6 +242,7 @@ def create_control_plane_app(
         )
 
     error_codes = {
+        AssistantUnconfiguredError: (503, "ASSISTANT_UNCONFIGURED"),
         AuthorizationDeniedError: (403, "AUTHORIZATION_DENIED"),
         ScopeValidationError: (400, "INVALID_SCOPE"),
         EntityNotFoundError: (404, "ENTITY_NOT_FOUND"),

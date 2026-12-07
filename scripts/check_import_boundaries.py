@@ -204,9 +204,39 @@ def scan_python_file(path: Path, root: Path) -> list[BoundaryViolation]:
         calls.visit(tree)
         violations.extend(calls.violations)
 
+    assistant_modules = {"state", "planner", "synthesizer", "graph"}
+    assistant_pure = rel_path in {f"services/assistant/{name}.py" for name in assistant_modules}
     for node in ast.walk(tree):
         if not isinstance(node, (ast.Import, ast.ImportFrom)):
             continue
+        if assistant_pure:
+            modules = (
+                [a.name for a in node.names]
+                if isinstance(node, ast.Import)
+                else [node.module or ""]
+            )
+            allowed_modules = {
+                "typing",
+                "re",
+                "difflib",
+                "json",
+                "pydantic",
+                "langgraph.graph",
+                "langgraph.graph.state",
+                "services.control_plane.schemas.contracts",
+                "services.control_plane.services.errors",
+                *(f"services.assistant.{name}" for name in assistant_modules),
+            }
+            if (isinstance(node, ast.ImportFrom) and node.level) or any(
+                m not in allowed_modules for m in modules
+            ):
+                violations.append(
+                    BoundaryViolation(
+                        rel_path,
+                        node.lineno,
+                        "pure assistant module may not import this dependency",
+                    )
+                )
         if is_compiler or is_lineage or is_conflict or is_knowledge:
             modules = (
                 [a.name for a in node.names]

@@ -253,7 +253,12 @@ class DualMcpFanOutCoordinator:
         )
 
     async def execute(
-        self, principal: Principal, trace_id: str, request: DualMcpFanOutRequest
+        self,
+        principal: Principal,
+        trace_id: str,
+        request: DualMcpFanOutRequest,
+        *,
+        sql_trace_id: str | None = None,
     ) -> DualMcpFanOutResult:
         correlation = McpTraceCorrelation.from_trace_id(trace_id)
         domains = effective_domains(principal, request.requested_domains)
@@ -292,7 +297,7 @@ class DualMcpFanOutCoordinator:
                     dt,
                     lambda: self._data.execute_governed_sql(
                         scoped,
-                        trace_id,
+                        sql_trace_id or trace_id,
                         sql=query,
                         requested_domains=domains,
                         bypass_cache=request.bypass_cache,

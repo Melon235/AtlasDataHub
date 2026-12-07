@@ -149,6 +149,30 @@ class CatalogWrites(ABC, Generic[T]):
             self._bump_epochs((binding.domain_id,))
             self._append_audit(validate_audit(audit), idempotency)
 
+    def _create_with_governance(
+        self: "CatalogWrites[DomainSpec]",
+        domain: DomainSpec,
+        metric: SemanticMetricSpec,
+        policies: Sequence[RbacPolicySpec],
+        audit: AuditTraceRecord,
+        metrics: "CatalogWrites[SemanticMetricSpec]",
+        grants: "CatalogWrites[RbacPolicySpec]",
+    ) -> None:
+        """Insert the first catalog generation. Existing domains always conflict."""
+        if (
+            domain.domain_epoch != 1
+            or metric.domain_id != domain.domain_id
+            or any(p.domain_id != domain.domain_id for p in policies)
+            or audit.effective_domains != (domain.domain_id,)
+        ):
+            raise PersistenceError("Invalid initial catalog generation")
+        with self._atomic_change():
+            self.create(domain)
+            metrics._put(SemanticMetricSpec.model_validate(metric), replace=False)
+            for p in policies:
+                grants._put(RbacPolicySpec.model_validate(p), replace=False)
+            self._append_audit(validate_audit(audit), None)
+
     def _publish_document(
         self: "CatalogWrites[DataAssetSpec]",
         bindings: "CatalogWrites[AssetBindingSpec]",

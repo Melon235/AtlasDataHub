@@ -138,6 +138,23 @@ class _Domains(_MemoryCatalog[DomainSpec]):
             }
         )
 
+    def create_with_governance(
+        self,
+        domain: DomainSpec,
+        metric: SemanticMetricSpec,
+        policies: Sequence[RbacPolicySpec],
+        *,
+        audit: AuditTraceRecord,
+    ) -> None:
+        self._create_with_governance(
+            domain,
+            metric,
+            policies,
+            audit,
+            _Metrics(self._session),
+            _Policies(self._session),
+        )
+
     def lock_epoch_for_recovery(self, domain_id: str) -> None:
         if self._lookup(domain_id, for_update=True) is None:
             raise MissingDomainEpochError("Missing recovery domain")
@@ -154,6 +171,12 @@ class _Domains(_MemoryCatalog[DomainSpec]):
         return checked_epochs(
             domain_ids, {key: domains[key].domain_epoch for key in domain_ids if key in domains}
         )
+
+    def active_epochs_for_publication(self, domain_ids: Sequence[str]) -> dict[str, int]:
+        epochs = self.get_domain_epochs(domain_ids)
+        if any(not self.get_by_id(domain).is_active for domain in epochs):
+            raise MissingDomainEpochError("Inactive publication domain")
+        return epochs
 
     def bump_domain_epoch(self, domain_id: str) -> int:
         item = self._lookup(domain_id)

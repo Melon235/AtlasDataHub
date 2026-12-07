@@ -182,7 +182,7 @@ async def _chunks(response: httpx.Response, limit: int) -> AsyncIterator[bytes]:
         yield chunk
 
 
-async def _close_response(response: httpx.Response) -> None:
+async def close_http_resource(response: httpx.Response | httpx.AsyncClient) -> None:
     if response.is_closed:
         return
     close = asyncio.create_task(response.aclose())
@@ -338,7 +338,7 @@ class StreamableHttpMcpTransport:
                         raise McpTransportError()
                     return await _read(response, request_id, config.max_response_bytes)
                 finally:
-                    await _close_response(response)
+                    await close_http_resource(response)
         except (httpx.TimeoutException, TimeoutError):
             raise McpTimeoutError() from None
         except httpx.RequestError:

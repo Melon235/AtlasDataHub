@@ -198,6 +198,23 @@ class PostgresDomainRepository(_CatalogTable[DomainSpec]):
         valid_epoch(row["domain_id"], row.get("domain_epoch"))
         return super()._decode(row)
 
+    def create_with_governance(
+        self,
+        domain: DomainSpec,
+        metric: SemanticMetricSpec,
+        policies: Sequence[RbacPolicySpec],
+        *,
+        audit: AuditTraceRecord,
+    ) -> None:
+        self._create_with_governance(
+            domain,
+            metric,
+            policies,
+            audit,
+            PostgresSemanticMetricRepository(self._conn),
+            PostgresRbacPolicyRepository(self._conn),
+        )
+
     def lock_epoch_for_recovery(self, domain_id: str) -> None:
         if self._lookup(domain_id, for_update=True) is None:
             raise MissingDomainEpochError("Missing recovery domain")
@@ -215,6 +232,23 @@ class PostgresDomainRepository(_CatalogTable[DomainSpec]):
         )
         epochs = {r["domain_id"]: valid_epoch(r["domain_id"], r.get("domain_epoch")) for r in rows}
         return checked_epochs(domain_ids, epochs)
+
+    def active_epochs_for_publication(self, domain_ids: Sequence[str]) -> dict[str, int]:
+        domains = scope_values(domain_ids)
+        rows = self._rows(
+            sql.SQL(
+                "SELECT domain_id, domain_epoch FROM domains WHERE domain_id = ANY(%s) "
+                "AND is_active ORDER BY domain_id FOR SHARE"
+            ),
+            (domains,),
+        )
+        return checked_epochs(
+            domains,
+            {
+                row["domain_id"]: valid_epoch(row["domain_id"], row.get("domain_epoch"))
+                for row in rows
+            },
+        )
 
     def bump_domain_epoch(self, domain_id: str) -> int:
         rows = self._rows(

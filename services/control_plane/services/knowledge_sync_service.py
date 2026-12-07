@@ -42,7 +42,9 @@ from services.control_plane.services.governance_service import (
     compute_request_fingerprint,
 )
 
-KNOWLEDGE_INGEST_ROLES = frozenset({"admin", "data_steward", "pipeline_worker"})
+KNOWLEDGE_INGEST_ROLES = frozenset(
+    {"admin", "data_steward", "pipeline_worker", "knowledge-steward"}
+)
 MAX_BYTES = 10 * 1024 * 1024
 _ACTION = "ingest_domain_knowledge"
 _DEFAULT_RETRY = ConcurrencyRetryPolicy()
@@ -176,6 +178,10 @@ class KnowledgeStagedFile:
 
 
 class KnowledgeFileOperations(Protocol):
+    def validate_serving_scope(
+        self, relative_path: str, request: KnowledgeDocumentIngestRequest
+    ) -> None: ...
+
     def stage_write(
         self, relative_path: str, data: bytes
     ) -> AbstractContextManager[KnowledgeStagedFile]: ...
@@ -361,14 +367,13 @@ class KnowledgeSyncService:
                 u.set_read_only()
                 return inspect(u)
 
-        _, _, stored = self._retry(preflight)
-        if stored:
-            return WriteResult(entity=stored, trace_id=tid, idempotent_replay=True)
+        self._retry(preflight)
         with self._writer.serialized() as files:
             directory, _, stored = self._retry(preflight)
+            path = f"{directory}/{request.relative_file_name}"
+            files.validate_serving_scope(path, request)
             if stored:
                 return WriteResult(entity=stored, trace_id=tid, idempotent_replay=True)
-            path = f"{directory}/{request.relative_file_name}"
             with files.stage_write(path, data) as stage:
                 f = stage.receipt
                 if (f.relative_path, f.byte_size, f.content_sha256) != (path, len(data), digest):

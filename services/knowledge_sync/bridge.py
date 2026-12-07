@@ -13,12 +13,15 @@ from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from services.control_plane.schemas.contracts import McpTraceCorrelation
+from services.control_plane.services.errors import AuthorizationDeniedError
 from services.control_plane.services.knowledge_sync_service import (
     MAX_BYTES,
     AtlasRagSyncReceipt,
+    KnowledgeDocumentIngestRequest,
     KnowledgeFileOperations,
     KnowledgeFileWriteReceipt,
     KnowledgeStagedFile,
@@ -39,7 +42,7 @@ def _io_error(exc: OSError) -> KnowledgeSyncError:
 
 
 @contextmanager
-def _root_fd(root: Path) -> Iterator[int]:
+def _root_fd(root: Path, *, create: bool = False) -> Iterator[int]:
     # Walk even the configured root without following symlinks in its ancestry.
     absolute = root.absolute()
     with ExitStack() as stack:
@@ -49,6 +52,11 @@ def _root_fd(root: Path) -> Iterator[int]:
             fd = os.open(absolute.anchor, _DIR)
             stack.callback(os.close, fd)
             for name in absolute.parts[1:]:
+                if create:
+                    try:
+                        os.mkdir(name, 0o750, dir_fd=fd)
+                    except FileExistsError:
+                        pass
                 fd = os.open(name, _DIR, dir_fd=fd)
                 stack.callback(os.close, fd)
         except OSError as exc:
@@ -59,6 +67,49 @@ def _root_fd(root: Path) -> Iterator[int]:
 class _LockedDirectory:
     def __init__(self, root: Path, fd: int, limit: int) -> None:
         self.root, self.fd, self.limit = root, fd, limit
+
+    def validate_serving_scope(
+        self, relative_path: str, request: KnowledgeDocumentIngestRequest
+    ) -> None:
+        # The live MCP server observes file replacements independently of sync/commit.
+        # Compare its authoritative routing metadata before publishing even the first byte.
+        try:
+            fd = os.open(
+                ".atlasrag-mcp.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=self.fd
+            )
+        except FileNotFoundError:
+            return  # A legacy sync-only directory has no Stage 13 serving manifest.
+        except OSError:
+            raise KnowledgeSyncError("INVALID_KNOWLEDGE_PATH") from None
+        try:
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > MAX_BYTES:
+                    raise ValueError
+                raw = stream.read(MAX_BYTES + 1)
+                if len(raw) > MAX_BYTES:
+                    raise ValueError
+                entries = json.loads(raw)["documents"]
+            if not isinstance(entries, list):
+                raise ValueError
+            matches = [
+                entry
+                for entry in entries
+                if entry["path"] == relative_path or entry.get("document_id") == request.document_id
+            ]
+            if len(matches) != 1 or any(
+                matches[0].get(key) != value
+                for key, value in (
+                    ("path", relative_path),
+                    ("document_id", request.document_id),
+                    ("domain_id", request.domain_id),
+                    ("classification", request.classification.value),
+                    ("document_version", request.document_version),
+                )
+            ):
+                raise AuthorizationDeniedError
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError, OSError):
+            raise KnowledgeSyncError("INVALID_KNOWLEDGE_PATH") from None
 
     @contextmanager
     def stage_write(self, relative_path: str, data: bytes) -> Iterator[KnowledgeStagedFile]:
@@ -218,6 +269,43 @@ def _verify_sync_tree(directory: int, current_document: str) -> None:
                 raise KnowledgeSyncError("INVALID_KNOWLEDGE_PATH")
 
 
+def stage13_document_id(relative_path: str) -> str:
+    """Stage 13 identifies a document by its canonical path relative to the served root."""
+    path = check_relative_path(relative_path, document=True)
+    identity = json.dumps({"relative_source_path": path}, separators=(",", ":"), ensure_ascii=False)
+    return "doc_" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+
+@contextmanager
+def _canonical_sync_view(
+    domain_fd: int, local_name: str, relative_path: str, expected_hash: str
+) -> Iterator[int]:
+    """Give the CLI its root-relative identity without granting access to sibling domains."""
+    with ExitStack() as stack:
+        parent = domain_fd
+        parts = local_name.split("/")
+        try:
+            for part in parts[:-1]:
+                parent = os.open(part, _DIR, dir_fd=parent)
+                stack.callback(os.close, parent)
+            fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            with os.fdopen(fd, "rb") as source:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > MAX_BYTES:
+                    raise KnowledgeSyncError("INVALID_KNOWLEDGE_PATH")
+                data = source.read(MAX_BYTES + 1)
+            if len(data) > MAX_BYTES or hashlib.sha256(data).hexdigest() != expected_hash:
+                raise KnowledgeSyncError("SYNC_REVISION_MISMATCH")
+            tmp = Path(stack.enter_context(TemporaryDirectory()))
+            target = tmp / relative_path
+            target.parent.mkdir(parents=True)
+            target.write_bytes(data)
+            directory = stack.enter_context(_root_fd(tmp))
+        except OSError as exc:
+            raise _io_error(exc) from None
+        yield directory
+
+
 class SubprocessAtlasRagSyncRunner:
     def __init__(
         self,
@@ -264,6 +352,9 @@ class SubprocessAtlasRagSyncRunner:
             or not re.fullmatch(r"[0-9a-f]{64}", content_sha256)
         ):
             raise KnowledgeSyncError("ATLASRAG_SYNC_FAILED")
+        canonical = stage13_document_id(relative_path)
+        if re.fullmatch(r"doc_[0-9a-f]{64}", document_id) and document_id != canonical:
+            raise KnowledgeSyncError("SYNC_REVISION_MISMATCH")
         # Pin the domain directory for the lifetime of the CLI (even if its name
         # changes). Neither a host path nor the executable path enters the receipt.
         args = [
@@ -276,11 +367,20 @@ class SubprocessAtlasRagSyncRunner:
             trace_id,
             "--json",
         ]
-        with _root_fd(self._root / knowledge_dir_relpath) as directory:
+        with _root_fd(self._root / knowledge_dir_relpath) as directory, ExitStack() as scan:
             try:
                 _verify_sync_tree(
                     directory, relative_path.removeprefix(knowledge_dir_relpath + "/")
                 )
+                if document_id == canonical:
+                    directory = scan.enter_context(
+                        _canonical_sync_view(
+                            directory,
+                            relative_path.removeprefix(knowledge_dir_relpath + "/"),
+                            relative_path,
+                            content_sha256,
+                        )
+                    )
                 # A sealed Linux memfd enforces the cap in the kernel, while the CLI
                 # is writing. One sentinel byte distinguishes a full valid response.
                 cap = 65536

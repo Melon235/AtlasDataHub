@@ -35,62 +35,25 @@
         </symbol>
       </defs>
     </svg>
-    <header class="top">
-      <div class="brand">
-        <svg viewBox="0 0 34 34" aria-hidden="true">
-          <path fill="#5149c6" d="m17 1 15 8-15 8L2 9z"/>
-          <path fill="#827be6" d="m2 13 15 8 15-8v5l-15 8-15-8z"/>
-          <path fill="#4742ae" d="m2 22 15 8 15-8v4l-15 8-15-8z"/>
-        </svg>
-        <b>AtlasDataHub</b>
-        <span>· 多域数据与知识治理中台</span>
-      </div>
-      <div class="topmeta">
-        <span class="chip">
-          <i></i>Control Plane <b id="port">:8100</b>
-        </span>
-        <span class="local">ADR-003 Pure Local</span>
-        <a class="daglink" hidden target="_blank" rel="noopener noreferrer">Dagster 编排台 ↗</a>
-      </div>
-    </header>
-    <div class="layout">
-      <aside class="rail">
-        <nav aria-label="工作台导航">
-          <button data-tab="ask" class="nav current">
-            <svg>
-              <use href="#i-query"/>
-            </svg>智能问数</button>
-          <button data-tab="lineage" class="nav">
-            <svg>
-              <use href="#i-map"/>
-            </svg>权限感知血缘图</button>
-          <button data-tab="publish" class="nav">
-            <svg>
-              <use href="#i-stack"/>
-            </svg>编排发布与入湖</button>
-          <button data-tab="audit" class="nav">
-            <svg>
-              <use href="#i-shield"/>
-            </svg>治理与安全审计</button>
-        </nav>
-        <div class="railfoot">
-          <span class="muted">本地一体化运行模式</span>
-        </div>
-      </aside>
-      <main>
-        <div class="context">
-          <div id="epochs" aria-live="polite"></div>
-          <label class="identity">当前身份 <select id="profile">
-              <option value="alice">Alice · 华东销售分析 (sales · INTERNAL)</option>
-              <option value="bob">Bob · 财务分析 (finance · CONFIDENTIAL)</option>
-              <option value="admin">Admin · 平台管理员 (RESTRICTED)</option>
-            </select>
-          </label>
-        </div>
-        <div id="error" class="error" role="alert" hidden></div>
-        <section id="ask" class="page">
+<div id="app"></div>
+<template id="loginTemplate"><main class="login-stage">
+<header class="login-brand"><svg viewBox="0 0 40 40" class="logo" aria-hidden="true"><rect width="40" height="40" rx="11" fill="#1565c0"/><g fill="none" stroke="white" stroke-width="1.8" stroke-linejoin="round"><path d="m7 16 13-7 13 7-13 7z"/><path d="m7 21 13 7 13-7m-26 5 13 7 13-7"/></g></svg><strong>AtlasDataHub</strong></header>
+<div class="login-card">
+<section class="identity-panel"><h1>多域数据与<br>知识治理中台</h1>
+<div class="atlas-art" aria-hidden="true"><div></div><div></div><div></div><div></div></div>
+<span class="local-label"><i></i> 本地一体化运行模式</span></section>
+<section class="login-fields"><h2>登录工作台</h2><p>使用企业账号进入已授权的工作空间。</p>
+<form id="credentials"><label for="username">企业账号</label><input id="username" type="text" autocomplete="username" required maxlength="80" placeholder="输入账号">
+<label for="password">密码</label><input id="password" type="password" autocomplete="current-password" maxlength="256" placeholder="输入密码" required>
+<div id="error" class="error" role="alert" hidden></div><button class="primary" id="signIn">登录 <span aria-hidden="true">→</span></button></form>
+<details class="guide"><summary>本地运行环境账号指引</summary><p>初始口令见启动终端，或使用启动时设置的对应账号口令。</p><dl><dt>销售分析 · 东区 / 西区</dt><dd>alice.east / alice.west</dd><dt>财务 / 人力</dt><dd>bob.finance / carol.hr</dd><dt>平台治理</dt><dd>admin.gov</dd></dl></details>
+</section></div></main></template>
+<template id="shell"><div class="layout"><aside class="rail"><div class="brand"><svg viewBox="0 0 40 40" class="logo" aria-hidden="true"><rect width="40" height="40" rx="11" fill="#1565c0"/><g fill="none" stroke="white" stroke-width="1.8" stroke-linejoin="round"><path d="m7 16 13-7 13 7-13 7z"/><path d="m7 21 13 7 13-7m-26 5 13 7 13-7"/></g></svg><strong>AtlasDataHub</strong></div><span id="portalName" class="rail-label"></span><nav id="nav" aria-label="门户导航"></nav>
+<div class="railfoot"><div id="accountName"></div><small id="accountScope"></small><details><summary>授权角色</summary><small id="accountRoles"></small></details><a hidden id="switchPortal"></a><button id="logout">退出登录</button></div></aside>
+<main class="content"><header class="toolbar"><span id="crumb"></span><div id="epochs" aria-live="polite"></div></header><div class="panels"><div id="error" class="error" role="alert" hidden></div><div id="pages"></div></div></main></div></template>
+<template id="workspacePages"><section id="ask" class="page">
           <div class="title">
-            <h1>智能问数与安全防线</h1>
+            <h1>智能问数与口径核验</h1>
             <span class="scope" id="scope">
             </span>
           </div>
@@ -100,7 +63,7 @@
                 <use href="#i-chart"/>
               </svg>
               <span>
-                <small>销售域</small>华东销售额口径与数据核验</span>
+                <small>销售域</small>销售额口径与数据核验</span>
               <b>↗</b>
             </button>
             <button data-scene="1">
@@ -111,6 +74,7 @@
                 <small>财务域</small>财务净经营利润率分析</span>
               <b>↗</b>
             </button>
+            <button data-scene="3"><svg><use href="#i-chart"/></svg><span><small>人力域</small>部门人数统计</span><b>↗</b></button>
             <button data-scene="2">
               <svg>
                 <use href="#i-shield"/>
@@ -135,8 +99,7 @@
             </div>
           </form>
           <div id="result" aria-live="polite"></div>
-        </section>
-        <section id="lineage" class="page" hidden>
+        </section><section id="lineage" class="page" hidden>
           <div class="title">
             <h1>权限感知血缘图</h1>
           </div>
@@ -160,16 +123,17 @@
                   </select>
                 </label>
               </div>
-              <div id="graph"></div>
+              <div class="graph-tools"><label>定位节点<input type="search" id="findNode" placeholder="名称或表名"></label><div role="group" aria-label="画布缩放"><button id="zoomOut" aria-label="缩小">−</button><output id="zoomLevel">100%</output><button id="zoomIn" aria-label="放大">＋</button><button id="fitGraph">适应画布</button></div></div><div id="graph"></div>
             </div>
             <div id="nodeInfo" class="card">选择节点查看元数据与影响面。</div>
           </div>
-        </section>
-        <section id="publish" class="page" hidden>
+        </section></template>
+<template id="consolePages"><section id="catalog" class="page"><h1>资产与指标目录</h1><div class="card"><div class="controls"><label>搜索目录<input type="search" id="keyword" placeholder="资产、指标或标识符"></label><label>域<select id="catalogDomain"><option value="">全部</option><option>sales</option><option>finance</option><option>hr</option></select></label>
+<label>分层<select id="layer"><option value="">全部</option></select></label><label>密级<select id="classification"><option value="">全部</option><option>PUBLIC</option><option>INTERNAL</option><option>CONFIDENTIAL</option><option>RESTRICTED</option></select></label></div><div id="catalogRows"></div><div class="pager"><button id="prev">上一页</button><output id="pageNo"></output><button id="next">下一页</button></div></div></section><section id="publish" class="page" hidden>
           <div class="title">
-            <h1>编排发布与知识入湖</h1>
+            <h1>脱敏发布与编排门禁</h1>
           </div>
-          <div class="twocol">
+          <div class="publish-panel">
             <div class="card">
               <h2>写时脱敏与原子发布</h2>
               <p>校验暂存批次后，由控制面切换线上表并推进域纪元。</p>
@@ -186,9 +150,10 @@
               <a class="daglink" hidden target="_blank" rel="noopener noreferrer">打开 Dagster 编排台 ↗</a>
               <div id="release"></div>
             </div>
-            <form id="ingest" class="card">
+</div></section><section id="knowledge" class="page" hidden><h1>制度文档入湖与同步</h1>            <form id="ingest" class="card">
               <h2>域制度文档入湖</h2>
-              <p class="mono">sales/revenue_policy.md</p>
+              <label>制度所属域<select id="policyDomain"><option>sales</option><option>finance</option><option>hr</option></select></label>
+              <p id="docPath" class="mono"></p>
               <label for="document">制度正文</label>
               <textarea id="document" required rows="5"></textarea>
               <div class="actions">
@@ -196,13 +161,11 @@
                 <button class="primary">入湖并同步</button>
               </div>
               <div id="receipt"></div>
-              <button type="button" id="recheck" hidden>复查最新销售口径 →</button>
-            </form>
-          </div>
-        </section>
-        <section id="audit" class="page" hidden>
+              <button type="button" id="recheck" hidden>复查最新口径 →</button>
+            </form></section><section id="accounts" class="page" hidden><h1>账号与令牌吊销管理</h1><div class="card"><div id="accountRows"></div><output id="revokeResult" aria-live="polite"></output></div></section></template>
+<template id="auditPage"><section id="audit" class="page" hidden>
           <div class="title">
-            <h1>实时治理与安全审计</h1>
+            <h1>审计记录</h1>
           </div>
           <div class="card">
             <div class="controls">
@@ -213,14 +176,11 @@
                   <option>CRITICAL</option>
                 </select>
               </label>
-              <label class="tick">
+              <label>动作<input id="auditAction" type="search" placeholder="搜索动作"></label><label>冲突等级<select id="severity"><option value="">全部</option><option>CRITICAL</option><option>HIGH</option><option>MEDIUM</option><option>LOW</option><option>NONE</option></select></label><label class="tick">
                 <input type="checkbox" id="periodic" checked> 每 10 秒刷新</label>
               <button id="refresh">刷新</button>
             </div>
             <div id="events"></div>
           </div>
-        </section>
-      </main>
-    </div>
-  </body>
-</html>
+        </section></template>
+</body></html>

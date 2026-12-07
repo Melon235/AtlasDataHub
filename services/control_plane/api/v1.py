@@ -58,6 +58,8 @@ def governance_router(
     get_swap_service: Callable[[], ShadowSwapService],
     get_knowledge_service: Callable[[], KnowledgeSyncService],
     get_assistant_service: Callable[[], AssistantOrchestrationService],
+    *,
+    recheck_session_on_publish: bool = False,
 ) -> APIRouter:
     router = APIRouter(prefix="/api/v1")
 
@@ -89,6 +91,7 @@ def governance_router(
     Trace = Annotated[str | None, Header(alias="X-Trace-Id")]
 
     async def assistant_query(
+        request: Request,
         principal: Annotated[Principal, Depends(require_principal)],
         payload: AssistantQueryRequest,
         requested_domains: Annotated[list[DomainSlug] | None, Query()] = None,
@@ -102,7 +105,10 @@ def governance_router(
                 principal, trace, tuple(requested_domains or ())
             )
             raise
-        return await get_assistant_service().query(scoped, payload, trace)
+        result = await get_assistant_service().query(scoped, payload, trace)
+        if recheck_session_on_publish:
+            require_principal(request.headers.get("authorization"))
+        return result
 
     def ingest_writer(principal: Caller) -> Principal:
         if KNOWLEDGE_INGEST_ROLES.isdisjoint(principal.roles):
@@ -166,7 +172,12 @@ def governance_router(
             principal, asset_id, trace_id=trace, max_depth=max_depth
         )
 
-    @router.post("/swaps/shadow")
+    class SwapRoute(BoundedBodyRoute):
+        overflow_reason = "GOVERNANCE_BODY_TOO_LARGE"
+
+        def authorize_body(self, req: Request) -> None:
+            swap_writer(require_principal(req.headers.get("authorization")))
+
     def swap(
         response: Response,
         principal: SwapWriter,
@@ -175,6 +186,8 @@ def governance_router(
         trace: Trace = None,
     ) -> WriteResult[ShadowSwapResult]:
         return _write_response(response, service.execute_swap(principal, payload, trace))
+
+    router.add_api_route("/swaps/shadow", swap, methods=["POST"], route_class_override=SwapRoute)
 
     @router.get("/domains")
     def domains(principal: Caller, service: Service, active_only: bool = True) -> list[DomainSpec]:
@@ -237,6 +250,14 @@ def governance_router(
     @router.get("/audit/{trace_id}")
     def get_audit(principal: Caller, service: Service, trace_id: str) -> AuditTraceRecord:
         return service.get_audit_trace(principal, trace_id)
+
+    class GovernanceWriteRoute(BoundedBodyRoute):
+        overflow_reason = "GOVERNANCE_BODY_TOO_LARGE"
+
+        def authorize_body(self, req: Request) -> None:
+            write_principal(require_principal(req.headers.get("authorization")))
+
+    router.route_class = GovernanceWriteRoute
 
     @router.post("/quality")
     def append(

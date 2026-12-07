@@ -63,6 +63,7 @@ from services.mcp_clients.data_mcp_client import DataMcpClient
 from services.mcp_clients.fanout import DualMcpFanOutCoordinator
 from services.mcp_clients.transport import McpEndpointConfig
 from services.warehouse.shadow_swap import PostgresWarehouseShadowSwapper, WarehouseWriterConnection
+from services.workbench.accounts import AccountDirectory
 from services.workbench.contracts import WorkbenchConfig, WorkbenchStagingController
 
 
@@ -80,6 +81,7 @@ def create_control_plane_app(
     uow_factory: Callable[[], AbstractContextManager[ControlPlaneUnitOfWork]] | None = None,
     *,
     workbench_enabled: bool = False,
+    workbench_accounts: AccountDirectory | None = None,
     workbench_config: WorkbenchConfig | None = None,
     workbench_stager: WorkbenchStagingController | None = None,
     assistant_service: AssistantOrchestrationService | None = None,
@@ -120,15 +122,11 @@ def create_control_plane_app(
         effective_config.require_separate_key(lineage_redaction_secret)
         return JwtAuthService(effective_config)
 
-    require_principal = build_require_principal_dependency(_resolve_auth_service)
-
     local = (workbench_config or WorkbenchConfig()) if workbench_enabled else None
-    if local:
-        from services.workbench.router import workbench_router
-
-        application.include_router(
-            workbench_router(local, workbench_stager, _resolve_auth_service, require_principal)
-        )
+    accounts = (workbench_accounts or AccountDirectory()) if local else None
+    require_principal = build_require_principal_dependency(
+        _resolve_auth_service, accounts.is_revoked if accounts else None
+    )
 
     @application.exception_handler(JwtAuthError)
     async def _handle_jwt_auth_error(_request: Request, exc: JwtAuthError) -> JSONResponse:
@@ -147,13 +145,15 @@ def create_control_plane_app(
     async def healthz() -> HealthzResponse:
         return HealthzResponse()
 
-    @application.post("/api/auth/demo-token", response_model=TokenResponse)
-    async def issue_demo_token(
-        payload: DemoTokenRequest | None = None,
-    ) -> TokenResponse:
-        service = _resolve_auth_service()
-        effective_payload = payload if payload is not None else DemoTokenRequest()
-        return service.issue_demo_token(effective_payload)
+    if not local:
+
+        @application.post("/api/auth/demo-token", response_model=TokenResponse)
+        async def issue_demo_token(
+            payload: DemoTokenRequest | None = None,
+        ) -> TokenResponse:
+            service = _resolve_auth_service()
+            effective_payload = payload if payload is not None else DemoTokenRequest()
+            return service.issue_demo_token(effective_payload)
 
     @application.get("/api/auth/me", response_model=Principal)
     async def get_authenticated_principal(
@@ -161,18 +161,28 @@ def create_control_plane_app(
     ) -> Principal:
         return principal
 
-    @application.post("/api/auth/internal-mcp-token", response_model=InternalMcpTokenBundle)
-    async def issue_internal_mcp_token(
-        request_body: InternalMcpTokenRequest,
-        principal: Annotated[Principal, Depends(require_principal)],
-    ) -> InternalMcpTokenBundle:
-        service = _resolve_auth_service()
-        return service.mint_internal_mcp_token(
-            principal=principal,
-            target_audience=request_body.target_audience,
-            trace_id=request_body.trace_id,
-            ttl_seconds=request_body.ttl_seconds,
-        )
+    if local:
+
+        @application.post("/api/auth/internal-mcp-token")
+        def internal_token_unavailable(
+            principal: Annotated[Principal, Depends(require_principal)],
+        ) -> None:
+            # Only the server-owned fanout is a downstream credential recipient.
+            raise AuthorizationDeniedError
+    else:
+
+        @application.post("/api/auth/internal-mcp-token", response_model=InternalMcpTokenBundle)
+        async def issue_internal_mcp_token(
+            request_body: InternalMcpTokenRequest,
+            principal: Annotated[Principal, Depends(require_principal)],
+        ) -> InternalMcpTokenBundle:
+            service = _resolve_auth_service()
+            return service.mint_internal_mcp_token(
+                principal=principal,
+                target_audience=request_body.target_audience,
+                trace_id=request_body.trace_id,
+                ttl_seconds=request_body.ttl_seconds,
+            )
 
     @contextmanager
     def control_uow() -> Iterator[ControlPlaneUnitOfWork]:
@@ -191,6 +201,15 @@ def create_control_plane_app(
             raise PersistenceError from None
 
     factory = control_uow if uow_factory is None else uow_factory
+    if local and accounts:
+        from services.workbench.router import workbench_router
+
+        application.include_router(
+            workbench_router(
+                local, workbench_stager, _resolve_auth_service, require_principal, accounts, factory
+            )
+        )
+
     service = ControlPlaneGovernanceService(
         factory, lineage_service=LineageGraphService(redaction_secret=lineage_redaction_secret)
     )
@@ -254,7 +273,12 @@ def create_control_plane_app(
 
     application.include_router(
         governance_router(
-            require_principal, lambda: service, swap_service, knowledge_service, get_assistant
+            require_principal,
+            lambda: service,
+            swap_service,
+            knowledge_service,
+            get_assistant,
+            recheck_session_on_publish=local is not None,
         )
     )
 
@@ -302,7 +326,9 @@ def create_control_plane_app(
 
     @application.exception_handler(RequestValidationError)
     async def invalid_request(request: Request, exc: RequestValidationError) -> JSONResponse:
-        if request.url.path.startswith(("/api/v1/", "/api/workbench/")):
+        if request.url.path.startswith(
+            ("/api/v1/", "/api/workbench/", "/api/auth/login", "/api/auth/logout")
+        ):
             return JSONResponse(
                 status_code=422, content={"status": "DENIED", "reason_code": "INVALID_REQUEST"}
             )

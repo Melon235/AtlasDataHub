@@ -20,7 +20,9 @@ REPO = Path(__file__).resolve().parents[2]
 
 def test_production_has_no_workbench() -> None:
     with TestClient(create_control_plane_app()) as c:
-        assert c.get("/").status_code == 404
+        for path in ("/", "/login", "/workspace", "/console", "/api/v1/admin/accounts"):
+            assert c.get(path).status_code == 404
+        assert c.post("/api/auth/login", json={}).status_code == 404
         assert c.post("/api/workbench/session", json={"profile_id": "admin"}).status_code == 404
         assert c.get("/workbench/assets/app.js").status_code == 404
 
@@ -30,6 +32,7 @@ def test_brand_and_dom_safety() -> None:
         *(REPO / "services/workbench").rglob("*"),
         REPO / "scripts/run_workbench.py",
         REPO / "Makefile",
+        REPO / "docs/stages/stage-05c-v2-report.md",
         REPO / "docs/stages/stage-05c-report.md",
     ]
     for p in paths:
@@ -52,7 +55,14 @@ def test_headers_session_and_release(tmp_path: Path) -> None:
         shadow_swapper=rt.warehouse,
     )
     with TestClient(app, base_url="http://127.0.0.1:8100", client=("127.0.0.1", 1111)) as c:
-        for name in ("/", "/workbench/assets/app.css", "/workbench/assets/app.js"):
+        for name in (
+            "/",
+            "/login",
+            "/workspace",
+            "/console",
+            "/workbench/assets/app.css",
+            "/workbench/assets/app.js",
+        ):
             r = c.get(name)
             assert r.status_code == 200
             assert (
@@ -69,7 +79,8 @@ def test_headers_session_and_release(tmp_path: Path) -> None:
             )
         for name in ("..%2Fapp.js", "router.py", "index.html", "app.js.map"):
             assert c.get("/workbench/assets/" + name).status_code == 404
-        path = "/api/workbench/session"
+        assert c.post("/api/workbench/session", json={"profile_id": "admin"}).status_code == 404
+        path = "/api/auth/login"
         for bad in ({"profile_id": "root"}, {"profile_id": "alice", "roles": ["admin"]}):
             assert c.post(path, json=bad).status_code == 422
         for hdr in (
@@ -81,7 +92,9 @@ def test_headers_session_and_release(tmp_path: Path) -> None:
 
         def auth(profile: str) -> dict[str, str]:
             r = c.post(
-                path, json={"profile_id": profile}, headers={"Origin": "http://127.0.0.1:8100"}
+                path,
+                json={"username": profile, "password": "fixture-" + profile},
+                headers={"Origin": "http://127.0.0.1:8100"},
             )
             assert r.status_code == 200
             return {"Authorization": "Bearer " + r.json()["access_token"]}
@@ -89,11 +102,11 @@ def test_headers_session_and_release(tmp_path: Path) -> None:
         stage = "/api/workbench/pipelines/stage"
         assert (
             c.post(
-                stage, json={"domain_id": "sales", "verified": True}, headers=auth("alice")
+                stage, json={"domain_id": "sales", "verified": True}, headers=auth("alice.east")
             ).status_code
             == 403
         )
-        headers = auth("admin")
+        headers = auth("admin.gov")
         for ok in (False, True):
             r = c.post(stage, json={"domain_id": "sales", "verified": ok}, headers=headers)
             assert r.status_code == 200 and "atlasdh:staged:" not in r.text

@@ -5,22 +5,27 @@ from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from fastapi.responses import FileResponse
-from pydantic import StrictBool
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import Field, SecretStr, StrictBool
 
 from services.control_plane.api.bounded import BoundedBodyRoute
-from services.control_plane.auth.jwt_auth import JwtAuthService, TokenResponse
+from services.control_plane.auth.jwt_auth import JwtAuthService
 from services.control_plane.repositories.errors import PersistenceNotConfiguredError
 from services.control_plane.schemas.contracts import ClearanceLevel, FrozenContractModel, Principal
-from services.control_plane.seed import PRESET_PRINCIPALS
 from services.control_plane.services.errors import AuthorizationDeniedError
 from services.control_plane.services.shadow_swap_service import SHADOW_SWAP_ROLES
 from services.knowledge_sync.bridge import stage13_document_id
+from services.workbench.accounts import ACCOUNTS, AccountDirectory, LoginDenied, UowFactory, portals
 from services.workbench.contracts import PreparedBatch, WorkbenchConfig, WorkbenchStagingController
 
 
-class SessionRequest(FrozenContractModel):
-    profile_id: Literal["admin", "alice", "bob"]
+class LoginRequest(FrozenContractModel):
+    username: str = Field(min_length=1, max_length=80)
+    password: SecretStr = Field(min_length=1, max_length=256)
+
+
+class EmptyRequest(FrozenContractModel):
+    pass
 
 
 class StageRequest(FrozenContractModel):
@@ -55,6 +60,7 @@ def _local_origin(request: Request) -> None:
             or host.hostname not in {"127.0.0.1", "localhost", "::1"}
         ):
             raise AuthorizationDeniedError
+        request.state.local_peer = str(remote)
         for name in ("origin", "referer"):
             for raw in request.headers.getlist(name):
                 peer = urlsplit(raw)
@@ -74,9 +80,14 @@ def workbench_router(
     stager: WorkbenchStagingController | None,
     auth: Callable[[], JwtAuthService],
     require: Callable[[str | None], Principal],
+    accounts: AccountDirectory,
+    factory: UowFactory,
 ) -> APIRouter:
     router = APIRouter()
 
+    @router.get("/console", include_in_schema=False)
+    @router.get("/workspace", include_in_schema=False)
+    @router.get("/login", include_in_schema=False)
     @router.get("/", include_in_schema=False)
     def index() -> FileResponse:
         return FileResponse(STATIC / "index.html", media_type="text/html", headers=HEADERS)
@@ -89,7 +100,11 @@ def workbench_router(
         return FileResponse(STATIC / asset_name, media_type=types[asset_name], headers=HEADERS)
 
     @router.get("/api/workbench/config")
-    def settings(response: Response) -> dict[str, object]:
+    def settings(
+        response: Response, principal: Annotated[Principal, Depends(require)]
+    ) -> dict[str, object]:
+        if "console" not in portals(principal):
+            raise AuthorizationDeniedError
         response.headers.update(HEADERS)
         return {
             "service": "AtlasDataHub",
@@ -99,11 +114,18 @@ def workbench_router(
             if config.dagster_port
             else None,
             "control_port": config.control_port,
-            "profiles": [
-                {"profile_id": k, "domains": v.authorized_domains, "clearance": v.clearance}
-                for k, v in PRESET_PRINCIPALS.items()
-            ],
             "sales_document_id": stage13_document_id("sales/revenue_policy.md"),
+            "policy_documents": {
+                domain: {
+                    "filename": filename,
+                    "document_id": stage13_document_id(f"{domain}/{filename}"),
+                }
+                for domain, filename in (
+                    ("sales", "revenue_policy.md"),
+                    ("finance", "margin_policy.md"),
+                    ("hr", "headcount_policy.md"),
+                )
+            },
             "assets": ["sales_orders_masked", "finance_revenue_ledger_masked", "hr_payroll_masked"],
             "scenarios": SCENARIOS,
         }
@@ -121,14 +143,57 @@ def workbench_router(
             if SHADOW_SWAP_ROLES.isdisjoint(require(req.headers.get("authorization")).roles):
                 raise AuthorizationDeniedError
 
-    def session(payload: SessionRequest, response: Response) -> TokenResponse:
-        principal = PRESET_PRINCIPALS[payload.profile_id]
-        if payload.profile_id == "admin":
-            principal = principal.model_copy(
-                update={"roles": (*principal.roles, "admin", "data_steward")}
+    def login(payload: LoginRequest, request: Request) -> JSONResponse:
+        try:
+            issued = accounts.login(
+                request.state.local_peer,
+                payload.username,
+                payload.password.get_secret_value(),
+                auth(),
+                factory,
             )
+        except LoginDenied as exc:
+            return JSONResponse(
+                {
+                    "status": "DENIED",
+                    "reason_code": "RATE_LIMITED" if exc.limited else "LOGIN_FAILED",
+                },
+                status_code=429 if exc.limited else 401,
+                headers=HEADERS,
+            )
+        allowed = portals(issued.principal)
+        return JSONResponse(
+            issued.model_dump(mode="json")
+            | {
+                "allowed_portals": allowed,
+                "default_portal": allowed[0],
+                "display_name": ACCOUNTS[payload.username][0],
+            },
+            headers=HEADERS,
+        )
+
+    def logout(request: Request, payload: EmptyRequest | None = None) -> Response:
+        accounts.logout(request.headers.get("authorization"), auth(), factory)
+        return Response(status_code=204, headers=HEADERS)
+
+    class AdminRoute(LocalWrite):
+        def authorize_body(self, req: Request) -> None:
+            super().authorize_body(req)
+            if "console" not in portals(require(req.headers.get("authorization"))):
+                raise AuthorizationDeniedError
+
+    def list_accounts(response: Response) -> list[dict[str, object]]:
         response.headers.update(HEADERS)
-        return auth().issue_user_token(principal)
+        return accounts.list_accounts()
+
+    def revoke(
+        principal_id: str, request: Request, payload: EmptyRequest | None = None
+    ) -> dict[str, int]:
+        return {
+            "min_token_iat": accounts.revoke(
+                request.headers.get("authorization"), auth(), principal_id, factory
+            )
+        }
 
     def stage(
         payload: StageRequest, principal: Annotated[Principal, Depends(require)]
@@ -148,9 +213,21 @@ def workbench_router(
         return stager.prepare_staging_batch(payload.domain_id, verified=payload.verified)
 
     router.add_api_route(
-        "/api/workbench/session", session, methods=["POST"], route_class_override=LocalWrite
+        "/api/auth/login", login, methods=["POST"], route_class_override=LocalWrite
     )
     router.add_api_route(
         "/api/workbench/pipelines/stage", stage, methods=["POST"], route_class_override=StageWrite
+    )
+    router.add_api_route(
+        "/api/auth/logout", logout, methods=["POST"], route_class_override=LocalWrite
+    )
+    router.add_api_route(
+        "/api/v1/admin/accounts", list_accounts, methods=["GET"], route_class_override=AdminRoute
+    )
+    router.add_api_route(
+        "/api/v1/admin/accounts/{principal_id}/revoke",
+        revoke,
+        methods=["POST"],
+        route_class_override=AdminRoute,
     )
     return router

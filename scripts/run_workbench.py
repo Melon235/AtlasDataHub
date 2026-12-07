@@ -25,6 +25,7 @@ from services.control_plane.auth.jwt_auth import JwtAuthConfig
 from services.control_plane.main import create_control_plane_app
 from services.data_mcp.server import create_data_mcp_app
 from services.knowledge_sync.bridge import LocalSharedKnowledgeWriter, SubprocessAtlasRagSyncRunner
+from services.workbench.accounts import AccountDirectory
 from services.workbench.contracts import WorkbenchConfig
 from services.workbench.runtime import WorkbenchRuntime
 
@@ -50,7 +51,9 @@ class WorkbenchStack:
         dagster_port: int = 3000,
         no_dagster: bool = False,
         owner_pid: int | None = None,
+        accounts: AccountDirectory | None = None,
     ) -> None:
+        self.accounts = accounts
         self.config = WorkbenchConfig(
             control_port=control_port,
             data_port=data_port,
@@ -260,6 +263,7 @@ class WorkbenchStack:
                         self.root, exe, runner=self._run_sync, scratch_dir=base
                     ),
                     workbench_enabled=True,
+                    workbench_accounts=self.accounts,
                     workbench_config=c,
                     workbench_stager=self.runtime,
                 ),
@@ -290,7 +294,13 @@ def main() -> None:
 
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, shutdown)
-    with WorkbenchStack(**vars(parser.parse_args())) as stack:
+    args = parser.parse_args()
+    accounts = AccountDirectory(
+        announce=(lambda name, password: print(f"{name}  {password}", flush=True))
+        if sys.stdout.isatty()
+        else None
+    )
+    with WorkbenchStack(**vars(args), accounts=accounts) as stack:
         c = stack.config
         print(
             f"治理与智能问数工作台  {stack.url}/\n结构化数据 MCP  http://{HOST}:{c.data_port}/mcp\n制度知识 MCP  http://{HOST}:{c.rag_port}/mcp",

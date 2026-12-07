@@ -154,16 +154,26 @@ class WorkbenchRuntime:
                 if domain == "sales"
                 else (p.asset.asset_id,)
             )
+            grants: tuple[tuple[str, str | None], ...] = (
+                (
+                    ("sales-east", "region = 'east'"),
+                    ("sales-west", "region = 'west'"),
+                    ("admin", None),
+                )
+                if domain == "sales"
+                else ((domain + "-reader", None),)
+            )
             policies = [
                 RbacPolicySpec(
-                    policy_id=domain + "_reader",
-                    principal_match=domain + "-reader",
+                    policy_id=f"{domain}_{role}",
+                    principal_match=role,
                     domain_id=domain,
                     allowed_assets=allowed,
                     max_clearance=level,
-                    row_filter_sql="region = 'east'" if domain == "sales" else None,
+                    row_filter_sql=predicate,
                     denied_columns=("customer_phone_raw",) if domain == "sales" else (),
                 )
+                for role, predicate in grants
             ]
             trace = "baseline_" + domain
             u.domains.create_with_governance(

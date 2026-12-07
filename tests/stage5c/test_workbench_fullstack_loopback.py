@@ -16,8 +16,8 @@ def test_real_workbench_fullstack_loopback() -> None:
     with ExitStack() as socks:
         ports = []
         for _ in range(4):
-            sock = socks.enter_context(socket.socket())
             try:
+                sock = socks.enter_context(socket.socket())
                 sock.bind(("127.0.0.1", 0))
             except PermissionError:
                 pytest.skip("loopback unavailable in this sandbox")
@@ -31,12 +31,14 @@ def test_real_workbench_fullstack_loopback() -> None:
 
         def auth(name: str) -> dict[str, str]:
             r = c.post(
-                "/api/workbench/session", json={"profile_id": name}, headers={"Origin": stack.url}
+                "/api/auth/login",
+                json={"username": name, "password": "fixture-" + name},
+                headers={"Origin": stack.url},
             )
             r.raise_for_status()
             return {"Authorization": "Bearer " + r.json()["access_token"]}
 
-        alice, bob, admin = (auth(name) for name in ("alice", "bob", "admin"))
+        alice, bob, admin = (auth(name) for name in ("alice.east", "bob.finance", "admin.gov"))
 
         def query(
             headers: dict[str, str],
@@ -83,6 +85,17 @@ def test_real_workbench_fullstack_loopback() -> None:
                     and "staging_derived.sales_orders_masked_staging" in line.text
                 )
             assert c.get(f"/api/v1/lineage/{root}/impact?max_depth=4", headers=caller).is_success
+        assert c.post("/api/auth/logout", headers=alice).status_code == 204
+        assert c.get("/api/auth/me", headers=alice).status_code == 401
+        west = auth("alice.west")
+        west_query = query(west)
+        assert (
+            west_query["sql_panel"]["rows"] == [[700]] and not west_query["sql_panel"]["cache_hit"]
+        )
+        assert "'west'" in west_query["sql_panel"]["compiled_sql"]
+        assert query(west)["sql_panel"]["cache_hit"]
+        alice = auth("alice.east")
+        assert c.get("/console").is_success
         for verified in (False, True):
             batch = c.post(
                 "/api/workbench/pipelines/stage",
@@ -93,7 +106,7 @@ def test_real_workbench_fullstack_loopback() -> None:
             assert response.status_code == (200 if verified else 422)
         changed = query(alice)
         assert not changed["sql_panel"]["cache_hit"] and changed["sql_panel"]["rows"] == [[320]]
-        cfg = c.get("/api/workbench/config").json()
+        cfg = c.get("/api/workbench/config", headers=admin).json()
         content = (
             "华东销售额 east_region_revenue 渠道返利新口径。Formula: SUM(amount - refund_amount)"
         )
@@ -119,6 +132,9 @@ def test_real_workbench_fullstack_loopback() -> None:
             and "渠道返利" in e["content"]
             for e in evidence
         )
+        assert c.post("/api/v1/admin/accounts/alice.east/revoke", headers=admin).is_success
+        assert c.get("/api/auth/me", headers=alice).status_code == 401
+        assert c.get("/api/auth/me", headers=west).is_success
         audits = c.get("/api/v1/audit?limit=50", headers=admin).json()
         assert any(
             a["trace_id"] == block["trace_id"] and a["retry_class"] == "TERMINAL_BLOCK"

@@ -432,7 +432,18 @@ class JwtAuthService:
             )
         return principal
 
-    def verify_user_bearer_token(self, authorization: str | None) -> Principal:
+    def verify_user_bearer_token(
+        self,
+        authorization: str | None,
+        revocation_checker: Callable[[str, str, int], bool] | None = None,
+    ) -> Principal:
+        return self.verify_user_session(authorization, revocation_checker)[0]
+
+    def verify_user_session(
+        self,
+        authorization: str | None,
+        revocation_checker: Callable[[str, str, int], bool] | None = None,
+    ) -> tuple[Principal, str, int, int]:
         """Verify Control Plane user Bearer JWT (`aud=atlas-control-plane`, `user_access`)."""
         raw_token = extract_bearer_token(authorization)
         claims = self._decode_and_verify_signature(raw_token)
@@ -447,7 +458,21 @@ class JwtAuthService:
                 detail="Token audience or token_use is not permitted for Control Plane user API",
             )
 
-        return self._parse_principal_from_claims(claims)
+        principal = self._parse_principal_from_claims(claims)
+        jti, iat, exp = claims["jti"], claims["iat"], claims["exp"]
+        if (
+            not isinstance(jti, str)
+            or not jti
+            or type(iat) is not int
+            or type(exp) is not int
+            or (revocation_checker and revocation_checker(principal.principal_id, jti, iat))
+        ):
+            raise JwtAuthError(
+                status_code=401,
+                reason_code=AuthErrorReason.UNAUTHENTICATED,
+                detail="Session is invalid",
+            )
+        return principal, jti, iat, exp
 
     def verify_internal_mcp_token(
         self,
@@ -518,6 +543,7 @@ class JwtAuthService:
 
 def build_require_principal_dependency(
     get_auth_service: Callable[[], JwtAuthService],
+    revocation_checker: Callable[[str, str, int], bool] | None = None,
 ) -> Callable[[str | None], Principal]:
     """Build a FastAPI dependency that enforces Fail-Closed Bearer verification."""
 
@@ -525,6 +551,6 @@ def build_require_principal_dependency(
         authorization: Annotated[str | None, Header(alias="Authorization")] = None,
     ) -> Principal:
         service = get_auth_service()
-        return service.verify_user_bearer_token(authorization)
+        return service.verify_user_bearer_token(authorization, revocation_checker)
 
     return _require_principal

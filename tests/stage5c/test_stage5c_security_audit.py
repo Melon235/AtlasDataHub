@@ -16,21 +16,29 @@ import pytest
 from scripts.run_workbench import WorkbenchStack, executable_path
 from services.control_plane.auth.jwt_auth import JwtAuthConfig, JwtAuthError, JwtAuthService
 from services.control_plane.main import create_control_plane_app
+from services.control_plane.repositories.memory import (
+    InMemoryControlPlaneStore,
+    InMemoryControlPlaneUnitOfWork,
+)
 from services.control_plane.seed import PRESET_PRINCIPALS
 
-SESSION = "/api/workbench/session"
+SESSION = "/api/auth/login"
+LOGIN = {"username": "admin.gov", "password": "fixture-admin.gov"}
 STAGE = "/api/workbench/pipelines/stage"
 URL = "http://127.0.0.1:8100"
 
 
 @pytest.mark.parametrize("path", [SESSION, STAGE])
 async def test_local_posts_bound_before_json(path: str) -> None:
+    store = InMemoryControlPlaneStore()
     app = create_control_plane_app(
-        JwtAuthConfig(signing_secret=secrets.token_hex(32)), workbench_enabled=True
+        JwtAuthConfig(signing_secret=secrets.token_hex(32)),
+        lambda: InMemoryControlPlaneUnitOfWork(store),
+        workbench_enabled=True,
     )
     transport = httpx.ASGITransport(app=app, client=("::ffff:127.0.0.1", 1234))
     async with httpx.AsyncClient(transport=transport, base_url=URL) as client:
-        token = (await client.post(SESSION, json={"profile_id": "admin"})).json()["access_token"]
+        token = (await client.post(SESSION, json=LOGIN)).json()["access_token"]
         headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
         read = 0
 
@@ -67,7 +75,7 @@ async def test_workbench_cannot_issue_with_host_key(
         JwtAuthConfig(signing_secret=key) if explicit else None, workbench_enabled=True
     )
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=URL) as client:
-        reply = await client.post(SESSION, json={"profile_id": "admin"})
+        reply = await client.post(SESSION, json=LOGIN)
         assert reply.status_code == 503 and "access_token" not in reply.json()
 
 
@@ -83,8 +91,7 @@ async def test_local_token_never_falls_back_to_deployment_storage(
         JwtAuthConfig(signing_secret=secrets.token_hex(32)), workbench_enabled=True
     )
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=URL) as client:
-        token = (await client.post(SESSION, json={"profile_id": "admin"})).json()["access_token"]
-        reply = await client.get("/api/v1/domains", headers={"authorization": "Bearer " + token})
+        reply = await client.post(SESSION, json=LOGIN)
         assert (
             reply.status_code == 503 and reply.json()["reason_code"] == "PERSISTENCE_UNCONFIGURED"
         )
@@ -183,8 +190,8 @@ def test_real_workbench_fullstack_loopback_outer_owner_exit() -> None:
     with ExitStack() as held:
         ports: list[int] = []
         for _ in range(4):
-            sock = held.enter_context(socket.socket())
             try:
+                sock = held.enter_context(socket.socket())
                 sock.bind(("127.0.0.1", 0))
             except PermissionError:
                 pytest.skip("loopback unavailable in this sandbox")

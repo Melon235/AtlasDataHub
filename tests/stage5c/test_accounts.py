@@ -74,6 +74,8 @@ def test_logout_and_account_epoch_revocation(host: tuple[TestClient, JwtAuthServ
         "finance": 1,
         "hr": 1,
         "sales": 2,
+        "supply_chain": 1,
+        "risk_compliance": 1,
     }
     assert c.get("/api/auth/me", headers=login(c, name)).is_success
     rows = c.get("/api/v1/admin/accounts", headers=admin).json()

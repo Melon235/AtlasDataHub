@@ -50,7 +50,7 @@ ACCOUNTS = {
     ),
     "admin.gov": (
         "平台治理管理员",
-        ("sales", "finance", "hr"),
+        ("sales", "finance", "hr", "supply_chain", "risk_compliance"),
         ClearanceLevel.RESTRICTED,
         (
             "platform-admin",
@@ -61,6 +61,8 @@ ACCOUNTS = {
             "sales-reader",
             "finance-reader",
             "hr-reader",
+            "supply_chain-reader",
+            "risk_compliance-reader",
         ),
     ),
 }

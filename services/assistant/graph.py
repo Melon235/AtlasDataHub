@@ -5,7 +5,12 @@ from typing import Any
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
-from services.assistant.planner import REPAIRABLE, rewrite_retryable_sql, route_intent
+from services.assistant.planner import (
+    REPAIRABLE,
+    CatalogRoutingEntry,
+    rewrite_retryable_sql,
+    route_intent,
+)
 from services.assistant.state import (
     AssistantExecutionOutput,
     AssistantGraphState,
@@ -20,14 +25,16 @@ from services.control_plane.services.errors import AuthorizationDeniedError
 
 
 def build_assistant_graph(
-    port: AssistantToolPort, synthesizer: AnswerSynthesizer
+    port: AssistantToolPort,
+    synthesizer: AnswerSynthesizer,
+    catalog: tuple[CatalogRoutingEntry, ...] = (),
 ) -> CompiledStateGraph[AssistantGraphState, None, AssistantGraphState, AssistantGraphState]:
     def update(state: AssistantGraphState, node: str, **values: Any) -> dict[str, Any]:
         return {"graph_trace": [*state.get("graph_trace", []), node], **values}
 
     def route(state: AssistantGraphState) -> dict[str, Any]:
         req = AssistantQueryRequest.model_validate(state["request"])
-        plan = route_intent(Principal.model_validate(state["principal"]), req)
+        plan = route_intent(Principal.model_validate(state["principal"]), req, catalog)
         return update(
             state,
             "route_intent",

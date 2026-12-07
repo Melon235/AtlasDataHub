@@ -16,8 +16,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from services.control_plane.schemas.contracts import McpTraceCorrelation
-from services.control_plane.services.errors import AuthorizationDeniedError
+from services.control_plane.schemas.contracts import McpTraceCorrelation, Principal
+from services.control_plane.services.errors import AuthorizationDeniedError, ScopeValidationError
 from services.control_plane.services.knowledge_sync_service import (
     MAX_BYTES,
     AtlasRagSyncReceipt,
@@ -69,7 +69,11 @@ class _LockedDirectory:
         self.root, self.fd, self.limit = root, fd, limit
 
     def validate_serving_scope(
-        self, relative_path: str, request: KnowledgeDocumentIngestRequest
+        self,
+        relative_path: str,
+        request: KnowledgeDocumentIngestRequest,
+        principal: Principal,
+        byte_size: int,
     ) -> None:
         # The live MCP server observes file replacements independently of sync/commit.
         # Compare its authoritative routing metadata before publishing even the first byte.
@@ -108,6 +112,15 @@ class _LockedDirectory:
                 )
             ):
                 raise AuthorizationDeniedError
+            acl = matches[0].get("acl_principals")
+            if (
+                not isinstance(acl, list)
+                or not all(isinstance(name, str) for name in acl)
+                or not set(acl).intersection((principal.principal_id, *principal.roles))
+            ):
+                raise AuthorizationDeniedError
+            if byte_size > 8 * 1024 * 1024:
+                raise ScopeValidationError("INVALID_SCOPE")
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError, OSError):
             raise KnowledgeSyncError("INVALID_KNOWLEDGE_PATH") from None
 

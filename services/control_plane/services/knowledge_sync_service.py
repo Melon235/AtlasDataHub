@@ -179,7 +179,11 @@ class KnowledgeStagedFile:
 
 class KnowledgeFileOperations(Protocol):
     def validate_serving_scope(
-        self, relative_path: str, request: KnowledgeDocumentIngestRequest
+        self,
+        relative_path: str,
+        request: KnowledgeDocumentIngestRequest,
+        principal: Principal,
+        byte_size: int,
     ) -> None: ...
 
     def stage_write(
@@ -371,7 +375,7 @@ class KnowledgeSyncService:
         with self._writer.serialized() as files:
             directory, _, stored = self._retry(preflight)
             path = f"{directory}/{request.relative_file_name}"
-            files.validate_serving_scope(path, request)
+            files.validate_serving_scope(path, request, principal, len(data))
             if stored:
                 return WriteResult(entity=stored, trace_id=tid, idempotent_replay=True)
             with files.stage_write(path, data) as stage:

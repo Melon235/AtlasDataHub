@@ -370,23 +370,51 @@ async function publish(verified) {
 }
 function editDocument() {
     const domain = $("policyDomain").value;
-    $("docPath").textContent = domain + "/" + cfg.policy_documents[domain].filename;
-    $("revision").hidden = domain !== "sales";
-    $("document").value = {
-        sales: policies[revision],
-        finance: "财务净经营利润率按经营利润率均值核算。\nFormula: AVG(margin)",
-        hr: "人员统计基于已脱敏的员工标识。\nFormula: COUNT(employee_id_hash)"
-    }[domain];
+    const docs = cfg.publications.filter(d => d.domain === domain);
+    $("docTarget").replaceChildren(...docs.map(d => new Option(d.title + " · " + d.filename, d.filename)));
+    selectDocument();
+}
+function selectDocument() {
+    const domain = $("policyDomain").value;
+    const file = $("docTarget").value;
+    const binary = !/\.(md|txt)$/i.test(file);
+    $("docPath").textContent = domain + "/" + file;
+    $("docFile").value = "";
+    $("docFile").accept = "." + file.split(".").pop();
+    $("docFile").required = binary;
+    $("document").disabled = binary;
+    $("document").required = !binary;
+    $("revision").hidden = file !== "revenue_policy.md";
+    $("document").value = file === "revenue_policy.md" ? policies[revision] : "";
     empty("receipt");
     $("recheck").hidden = true;
 }
 async function ingest() {
     $("error").hidden = true;
-    const domain = $("policyDomain").value, doc = cfg.policy_documents[domain];
+    const domain = $("policyDomain").value;
+    const doc = cfg.publications.find(d => d.domain === domain && d.filename === $("docTarget").value);
+    const file = $("docFile").files[0], view = scope.signal;
+    const content = {};
+    if (file) {
+        if (!file.size || file.size > 8 * 1024 * 1024 || file.name.split(".").pop().toLowerCase() !== doc.filename.split(".").pop())
+            throw Error("文件格式须匹配目标制度，大小须在 1 字节至 8 MiB 之间。");
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        view.throwIfAborted();
+        const chunks = [];
+        for (let i=0; i<bytes.length; i+=8192)
+            chunks.push(String.fromCharCode(...bytes.subarray(i,i+8192)));
+        content.content_base64 = btoa(chunks.join(""));
+    } else {
+        content.content_text = $("document").value;
+        if (new Blob([content.content_text]).size > 8 * 1024 * 1024)
+            throw Error("制度正文须在 8 MiB 以内。");
+    }
+    const primary = doc.filename === cfg.policy_documents[domain].filename;
     const r = (await api("/api/v1/knowledge/ingest", {
-        domain_id: domain, asset_id: domain + "_policy_asset", binding_id: domain + "_policy_file",
+        domain_id: domain, asset_id: primary ? domain + "_policy_asset" : doc.document_id + "_asset",
+        binding_id: primary ? domain + "_policy_file" : doc.document_id + "_file",
         document_version: "v2", document_id: doc.document_id, relative_file_name: doc.filename,
-        classification: domain === "sales" ? "INTERNAL" : "CONFIDENTIAL", content_text: $("document").value
+        classification: doc.classification, ...content
     })).entity;
     $("receipt").replaceChildren(el("h3", "知识目录同步完成"), el("pre", JSON.stringify({ sync_id: r.sync_receipt.sync_id, observed_revision_id: r.sync_receipt.observed_revision_id, observed_content_hash: r.sync_receipt.observed_content_hash, new_domain_epoch: r.new_domain_epoch }, null, 2)));
     $("recheck").hidden = false;
@@ -527,15 +555,18 @@ async function mountPortal(requested, replace) {
     else {
         for (const [id, pass] of [["passBatch", true], ["failBatch", false]])
             $(id).addEventListener("click", () => task(() => publish(pass)));
+        $("docTarget").addEventListener("change", selectDocument);
+        $("docFile").addEventListener("change", () => { $("document").required = !$("docFile").files.length; });
         $("policyDomain").addEventListener("change", editDocument);
         $("revision").addEventListener("click", () => { $("document").value = policies[revision = 1 - revision]; });
         $("ingest").addEventListener("submit", e => { e.preventDefault(); task(ingest); });
-        $("recheck").addEventListener("click", () => task(async () => { const scene = {sales: 0, finance: 1, hr: 3}[$("policyDomain").value]; await enterPortal("workspace"); selectScene(scene); await ask(); }));
+        $("recheck").addEventListener("click", () => task(async () => { const doc = cfg.publications.find(d => d.domain === $("policyDomain").value && d.filename === $("docTarget").value); await enterPortal("workspace"); $("question").value = doc.title; $("sql").value = ""; await ask(); }));
         for (const id of ["keyword", "catalogDomain", "layer", "classification"])
             $(id).addEventListener("input", () => { catalogPage = 0; showCatalog(); });
         for (const [id, step] of [["prev", -1], ["next", 1]])
             $(id).addEventListener("click", () => { catalogPage += step; showCatalog(); });
         cfg = await api("/api/workbench/config");
+        $("policyDomain").replaceChildren(...[...new Set(cfg.publications.map(doc => doc.domain))].map(domain => new Option(domain,domain)));
         editDocument();
         if (/^http:\/\/127\.0\.0\.1:\d+$/.test(cfg.dagster_ui_url)) {
             for (const a of all(".daglink")) {
@@ -551,13 +582,13 @@ async function loadCatalog() {
     const [assets, metrics, bindings] = await Promise.all([
         api("/api/v1/assets"), api("/api/v1/metrics"), api("/api/v1/bindings"), loadEpochs()
     ]);
-    const staged = new Set(bindings.filter(b => b.derived_warehouse_table?.startsWith("staging_derived.")).map(b => b.asset_id));
+    const layers = new Map(bindings.filter(b => b.derived_warehouse_table).map(b => [b.asset_id,b.derived_warehouse_table.split(".")[0]]));
     catalog = [
-        ...assets.map(a => [a.asset_name, a.asset_id, a.domain_id, staged.has(a.asset_id) ? "STAGING" : a.asset_type, a.classification]),
+        ...assets.map(a => [a.asset_name, a.asset_id, a.domain_id, layers.get(a.asset_id) || a.asset_type, a.classification]),
         ...metrics.map(m => [m.display_name, m.metric_code, m.domain_id, "METRIC", m.classification])
     ];
     const layer = $("layer"), prev = layer.value;
-    layer.replaceChildren(new Option("全部", ""), ...[...new Set(catalog.map(r => r[3]))].sort().map(v => new Option(v, v)));
+    layer.replaceChildren(new Option("全部", ""), ...[...new Set(["raw_restricted", "staging_derived", "derived", "KNOWLEDGE_DOC", "METRIC", ...catalog.map(r => r[3])])].sort().map(v => new Option(v, v)));
     layer.value = prev;
     showCatalog();
 }

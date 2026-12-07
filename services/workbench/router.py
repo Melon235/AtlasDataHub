@@ -11,12 +11,13 @@ from pydantic import Field, SecretStr, StrictBool
 from services.control_plane.api.bounded import BoundedBodyRoute
 from services.control_plane.auth.jwt_auth import JwtAuthService
 from services.control_plane.repositories.errors import PersistenceNotConfiguredError
-from services.control_plane.schemas.contracts import ClearanceLevel, FrozenContractModel, Principal
+from services.control_plane.schemas.contracts import FrozenContractModel, Principal
 from services.control_plane.services.errors import AuthorizationDeniedError
 from services.control_plane.services.shadow_swap_service import SHADOW_SWAP_ROLES
 from services.knowledge_sync.bridge import stage13_document_id
 from services.workbench.accounts import ACCOUNTS, AccountDirectory, LoginDenied, UowFactory, portals
 from services.workbench.contracts import PreparedBatch, WorkbenchConfig, WorkbenchStagingController
+from services.workbench.knowledge_corpus import PUBLICATIONS
 
 
 class LoginRequest(FrozenContractModel):
@@ -29,7 +30,7 @@ class EmptyRequest(FrozenContractModel):
 
 
 class StageRequest(FrozenContractModel):
-    domain_id: Literal["sales", "finance", "hr"]
+    domain_id: Literal["sales", "finance", "hr", "supply_chain", "risk_compliance"]
     verified: StrictBool
 
 
@@ -106,6 +107,13 @@ def workbench_router(
         if "console" not in portals(principal):
             raise AuthorizationDeniedError
         response.headers.update(HEADERS)
+        publications = [
+            p
+            for p in PUBLICATIONS
+            if p.relation.domain in principal.authorized_domains
+            and principal.clearance.allows(p.classification)
+            and set(p.acl).intersection((principal.principal_id, *principal.roles))
+        ]
         return {
             "service": "AtlasDataHub",
             "version": "0.1.0",
@@ -116,17 +124,26 @@ def workbench_router(
             "control_port": config.control_port,
             "sales_document_id": stage13_document_id("sales/revenue_policy.md"),
             "policy_documents": {
-                domain: {
-                    "filename": filename,
-                    "document_id": stage13_document_id(f"{domain}/{filename}"),
+                p.relation.domain: {
+                    "filename": p.path.split("/")[1],
+                    "document_id": stage13_document_id(p.path),
                 }
-                for domain, filename in (
-                    ("sales", "revenue_policy.md"),
-                    ("finance", "margin_policy.md"),
-                    ("hr", "headcount_policy.md"),
-                )
+                for p in publications
+                if p.relation.index == 0 and not p.practice
             },
-            "assets": ["sales_orders_masked", "finance_revenue_ledger_masked", "hr_payroll_masked"],
+            "publications": [
+                {
+                    "domain": p.relation.domain,
+                    "filename": p.path.split("/")[1],
+                    "title": p.title,
+                    "classification": p.classification.value,
+                    "document_id": stage13_document_id(p.path),
+                }
+                for p in publications
+            ],
+            "assets": [
+                p.relation.name for p in publications if p.relation.index == 0 and not p.practice
+            ],
             "scenarios": SCENARIOS,
         }
 
@@ -201,16 +218,13 @@ def workbench_router(
         if (
             SHADOW_SWAP_ROLES.isdisjoint(principal.roles)
             or payload.domain_id not in principal.authorized_domains
-            or not principal.clearance.allows(
-                ClearanceLevel.RESTRICTED
-                if payload.domain_id == "sales"
-                else ClearanceLevel.CONFIDENTIAL
-            )
         ):
             raise AuthorizationDeniedError
         if stager is None:
             raise PersistenceNotConfiguredError
-        return stager.prepare_staging_batch(payload.domain_id, verified=payload.verified)
+        return stager.prepare_staging_batch(
+            payload.domain_id, verified=payload.verified, principal=principal
+        )
 
     router.add_api_route(
         "/api/auth/login", login, methods=["POST"], route_class_override=LocalWrite

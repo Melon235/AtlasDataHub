@@ -286,8 +286,22 @@ def _build(
                 and _physical_reference(binding.raw_source_ref) == key
                 and key in table_names[upstream[0]]
             )
-            if resolved and upstream[0] != consumer.node_id:
-                graph.link(upstream[0], consumer.node_id, LineageEdgeType.DERIVED_FROM)
+            raw_owner = (
+                key.startswith("raw_restricted.")
+                and len(upstream) == 1
+                and assets[upstream[0]].asset_type == AssetType.WAREHOUSE_TABLE
+                and assets[upstream[0]].domain_id == binding.domain_id
+                and binding.raw_source_ref == key
+                and key in resolved_names
+            )
+            if (resolved or raw_owner) and upstream[0] != consumer.node_id:
+                graph.link(
+                    upstream[0],
+                    consumer.node_id,
+                    LineageEdgeType.MASKED_INTO
+                    if raw_owner and binding.masking_pushed_down
+                    else LineageEdgeType.DERIVED_FROM,
+                )
             else:
                 reference(
                     LineageNodeType.RAW_SOURCE,

@@ -5,8 +5,8 @@ import fcntl
 import json
 import os
 import sqlite3
-from abc import ABC, abstractmethod
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
@@ -311,11 +311,17 @@ def seed_control_plane_uow(uow: ControlPlaneUnitOfWork) -> None:
         )
 
 
-class LocalQueryDataset(ABC):
+class LocalQueryDataset:
     """Evaluate the compiler's actual projected query over synthetic in-memory tables."""
 
-    @abstractmethod
-    def _populate(self, db: sqlite3.Connection) -> None: ...
+    @contextmanager
+    def _connection(self) -> Iterator[sqlite3.Connection]:
+        with closing(sqlite3.connect(":memory:")) as db:
+            self._populate(db)
+            yield db
+
+    def _populate(self, db: sqlite3.Connection) -> None:
+        raise NotImplementedError
 
     async def execute(
         self, *, decision: CompiledSqlDecision, max_payload_bytes: int, cancel_handle: CancelHandle
@@ -347,8 +353,7 @@ class LocalQueryDataset(ABC):
         assert decision.compiled_sql and decision.applied_limit
         start = monotonic()
         cancel_handle.check()
-        with closing(sqlite3.connect(":memory:")) as db:
-            self._populate(db)
+        with self._connection() as db:
             db.execute("PRAGMA query_only=ON")
             db.set_progress_handler(
                 lambda: int(

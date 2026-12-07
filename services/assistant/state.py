@@ -41,6 +41,7 @@ class AssistantQueryRequest(FrozenContractModel):
 
 class AssistantPlan(FrozenContractModel):
     rag_query: NonBlankStr
+    governing_document_id: str | None = None
     domains: tuple[DomainSlug, ...]
     metric_domain_id: DomainSlug | None = None
     metric_code: str | None = None

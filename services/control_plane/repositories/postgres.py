@@ -205,11 +205,13 @@ class PostgresDomainRepository(_CatalogTable[DomainSpec]):
         policies: Sequence[RbacPolicySpec],
         *,
         audit: AuditTraceRecord,
+        additional_metrics: Sequence[SemanticMetricSpec] = (),
     ) -> None:
         self._create_with_governance(
             domain,
             metric,
             policies,
+            additional_metrics,
             audit,
             PostgresSemanticMetricRepository(self._conn),
             PostgresRbacPolicyRepository(self._conn),

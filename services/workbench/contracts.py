@@ -4,7 +4,7 @@ from typing import Protocol
 
 from pydantic import Field
 
-from services.control_plane.schemas.contracts import FrozenContractModel
+from services.control_plane.schemas.contracts import FrozenContractModel, Principal
 from services.control_plane.services.shadow_swap_service import ShadowSwapRequest
 from services.orchestrator.masking import StagingQualityReport
 
@@ -22,4 +22,6 @@ class PreparedBatch(FrozenContractModel):
 
 
 class WorkbenchStagingController(Protocol):
-    def prepare_staging_batch(self, domain_id: str, *, verified: bool) -> PreparedBatch: ...
+    def prepare_staging_batch(
+        self, domain_id: str, *, verified: bool, principal: Principal
+    ) -> PreparedBatch: ...

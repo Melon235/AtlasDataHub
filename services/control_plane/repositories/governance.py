@@ -154,6 +154,7 @@ class CatalogWrites(ABC, Generic[T]):
         domain: DomainSpec,
         metric: SemanticMetricSpec,
         policies: Sequence[RbacPolicySpec],
+        additional_metrics: Sequence[SemanticMetricSpec],
         audit: AuditTraceRecord,
         metrics: "CatalogWrites[SemanticMetricSpec]",
         grants: "CatalogWrites[RbacPolicySpec]",
@@ -161,14 +162,15 @@ class CatalogWrites(ABC, Generic[T]):
         """Insert the first catalog generation. Existing domains always conflict."""
         if (
             domain.domain_epoch != 1
-            or metric.domain_id != domain.domain_id
+            or any(m.domain_id != domain.domain_id for m in (metric, *additional_metrics))
             or any(p.domain_id != domain.domain_id for p in policies)
             or audit.effective_domains != (domain.domain_id,)
         ):
             raise PersistenceError("Invalid initial catalog generation")
         with self._atomic_change():
             self.create(domain)
-            metrics._put(SemanticMetricSpec.model_validate(metric), replace=False)
+            for m in (metric, *additional_metrics):
+                metrics._put(SemanticMetricSpec.model_validate(m), replace=False)
             for p in policies:
                 grants._put(RbacPolicySpec.model_validate(p), replace=False)
             self._append_audit(validate_audit(audit), None)

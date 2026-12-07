@@ -188,6 +188,108 @@ def _mismatch(db: exp.Expression, doc: exp.Expression) -> str:
     return "Document and registered SQL differ in expression structure, literals or predicates."
 
 
+_HISTORICAL = re.compile(
+    r"^(?:#{1,6}\s*)?(?:(?:历史|旧)(?:口径|公式|单位)|废止前|示例|样例|仅作参考|legacy\b|example\b|historical\b)",
+    re.I,
+)
+_CURRENT_TERM = r"(?:现行|当前|有效口径|正式(?:规定|条款|口径)|本(?:期|季|制度|规定)|自即日|current\b|effective\b)"
+_CURRENT_START = re.compile(r"^(?:(?:但|而|但按)\s*)?" + _CURRENT_TERM, re.I)
+_RULE_FIELDS = {
+    "公式",
+    "现行公式",
+    "计算公式",
+    "formula",
+    "sql",
+    "计量单位",
+    "单位",
+    "unit",
+    "执行条件",
+    "排除项",
+    "状态",
+    "status",
+    "规则",
+    "适用条件",
+}
+_ID_HEADERS = {
+    "指标",
+    "指标编码",
+    "指标名称",
+    "metric",
+    "metric_code",
+    "metric name",
+    "metric code",
+}
+
+
+def _metric_passage(metric: SemanticMetricSpec, content: str) -> str:
+    """Select the identified metric's cells before interpreting measures or units."""
+    identifiers = {metric.metric_code.casefold(), metric.display_name.casefold()}
+    output = []
+    keys: list[int] = []
+    historical_columns: set[int] = set()
+    for line in content.splitlines():
+        if "|" not in line or "||" in line and not line.lstrip().startswith("|"):
+            keys = []
+            historical_columns.clear()
+            output.append(line)
+            continue
+        cells = [c.strip().strip("`").strip() for c in line.strip().strip("|").split("|")]
+        folded = [c.casefold() for c in cells]
+        header = [i for i, c in enumerate(folded) if c in _ID_HEADERS]
+        if header:
+            keys = header
+            historical_columns = {i for i, c in enumerate(folded) if _HISTORICAL.match(c)}
+            continue
+        if len(cells) == 2 and folded[0] in {"规则项", "项目", "字段", "property", "field"}:
+            keys = []
+            historical_columns.clear()
+            if _CURRENT_START.match(cells[1]):
+                output.append(cells[1])
+            continue
+        if keys:
+            if not all(i < len(cells) and folded[i] in identifiers for i in keys):
+                continue
+        elif len(cells) == 2 and folded[0] in _RULE_FIELDS:
+            # A governing document can specify one metric vertically, by property.
+            cells = cells[1:]
+        elif not identifiers.intersection(folded):
+            continue
+        for i, cell in enumerate(cells):
+            if i in historical_columns:
+                continue
+            formula, arrow, cached = cell.partition("→")
+            if arrow and re.fullmatch(r"[+-]?[0-9.,]+", cached.strip()):
+                cell = formula.strip()
+            output.append(cell.removeprefix("="))
+    clauses = re.split(
+        r"(?<=[。；;])|\n|[，,]\s*(?=(?:(?:但|而)\s*)?" + _CURRENT_TERM + ")",
+        "\n".join(output),
+        flags=re.I,
+    )
+    selected = []
+    history_section = False
+    example_line = False
+    example_fence = False
+    for clause in clauses:
+        stripped = clause.strip()
+        if example_fence:
+            example_fence = not stripped.startswith("```")
+            continue
+        if _HISTORICAL.search(stripped):
+            history_section = stripped.startswith("#")
+            example_line = stripped.endswith((":", "：")) and not history_section
+            continue
+        if stripped.startswith("#") or _CURRENT_START.match(stripped):
+            history_section = example_line = False
+        if example_line and stripped:
+            example_line = False
+            example_fence = stripped.startswith("```")
+            continue
+        if not history_section:
+            selected.append(clause)
+    return "\n".join(selected)
+
+
 def _classify(metric: SemanticMetricSpec, content: str) -> tuple[ConflictSeverity, str]:
     prose = _CODE.sub(lambda m: m[2] if m[2] and re.fullmatch(r"[\w\s]+", m[2]) else " ", content)
     unnegated = re.sub(
@@ -283,7 +385,7 @@ def evaluate_metric_evidence(
         or not has_phase1_doc_drift(metric, evidence)
     ):
         return None
-    severity, summary = _classify(metric, evidence.content)
+    severity, summary = _classify(metric, _metric_passage(metric, evidence.content))
     stamp = detected_at if detected_at is not None else datetime.now(UTC)
     if stamp.utcoffset() is None:
         raise ValueError("detected_at must be timezone-aware")

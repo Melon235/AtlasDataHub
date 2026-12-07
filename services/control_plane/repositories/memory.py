@@ -60,6 +60,16 @@ class InMemoryControlPlaneStore:
         self._lock = Lock()
         self._published = _State()
 
+    def is_shadow_swap_committed(self, trace_id: str, swap_token: str) -> bool:
+        # Observe the same snapshot pointer that publishes the new epoch and audit.
+        with self._lock:
+            record = self._published.idempotency.get(trace_id)
+            return bool(
+                record
+                and record.action == "shadow_table_swap"
+                and record.response_entity.get("swap_token") == swap_token
+            )
+
 
 class _Session:
     def __init__(self, snapshot: _State | None = None) -> None:
@@ -145,11 +155,13 @@ class _Domains(_MemoryCatalog[DomainSpec]):
         policies: Sequence[RbacPolicySpec],
         *,
         audit: AuditTraceRecord,
+        additional_metrics: Sequence[SemanticMetricSpec] = (),
     ) -> None:
         self._create_with_governance(
             domain,
             metric,
             policies,
+            additional_metrics,
             audit,
             _Metrics(self._session),
             _Policies(self._session),
@@ -492,15 +504,17 @@ class InMemoryControlPlaneUnitOfWork(ControlPlaneUnitOfWork):
     def commit(self) -> None:
         state = self._session.state
         try:
-            with self._store._lock:
-                if state != self._base:
-                    if self._read_only:
-                        raise PersistenceError("Cannot publish changes in a read-only snapshot")
+            if state != self._base:
+                if self._read_only:
+                    raise PersistenceError("Cannot publish changes in a read-only snapshot")
+                # Build privately. Readers of the commit witness only wait for the pointer swap.
+                ready = deepcopy(state)
+                with self._store._lock:
                     if self._store._published is not self._base:
                         raise ConcurrentWriteConflictError(
                             "Concurrent write invalidated this snapshot"
                         )
-                    self._store._published = deepcopy(state)
+                    self._store._published = ready
         finally:
             self._session.snapshot = None
 

@@ -199,6 +199,7 @@ class WorkbenchStack:
             home.mkdir(mode=0o700)
             (home / "dagster.yaml").write_text("telemetry:\n  enabled: false\n")
             self.runtime = WorkbenchRuntime(self.root, hash_salt=secrets.token_hex(32))
+            self.stack.callback(self.runtime.warehouse.close)
             key = secrets.token_hex(32)
             auth = JwtAuthConfig(signing_secret=key)
             c = self.config

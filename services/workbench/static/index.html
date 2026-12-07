@@ -128,8 +128,8 @@
             <div id="nodeInfo" class="card">选择节点查看元数据与影响面。</div>
           </div>
         </section></template>
-<template id="consolePages"><section id="catalog" class="page"><h1>资产与指标目录</h1><div class="card"><div class="controls"><label>搜索目录<input type="search" id="keyword" placeholder="资产、指标或标识符"></label><label>域<select id="catalogDomain"><option value="">全部</option><option>sales</option><option>finance</option><option>hr</option></select></label>
-<label>分层<select id="layer"><option value="">全部</option></select></label><label>密级<select id="classification"><option value="">全部</option><option>PUBLIC</option><option>INTERNAL</option><option>CONFIDENTIAL</option><option>RESTRICTED</option></select></label></div><div id="catalogRows"></div><div class="pager"><button id="prev">上一页</button><output id="pageNo"></output><button id="next">下一页</button></div></div></section><section id="publish" class="page" hidden>
+<template id="consolePages"><section id="catalog" class="page"><h1>资产与指标目录</h1><div class="card"><div class="controls"><label>搜索目录<input type="search" id="keyword" placeholder="资产、指标或标识符"></label><label>域<select id="catalogDomain"><option value="">全部</option><option>sales</option><option>finance</option><option>hr</option><option>supply_chain</option><option>risk_compliance</option></select></label>
+<label>分层<select id="layer"><option value="">全部</option></select></label><label>密级<select id="classification"><option value="">全部</option><option>PUBLIC_INTERNAL</option><option>INTERNAL</option><option>CONFIDENTIAL</option><option>RESTRICTED</option></select></label></div><div id="catalogRows"></div><div class="pager"><button id="prev">上一页</button><output id="pageNo"></output><button id="next">下一页</button></div></div></section><section id="publish" class="page" hidden>
           <div class="title">
             <h1>脱敏发布与编排门禁</h1>
           </div>
@@ -140,7 +140,7 @@
               <label>发布域<select id="domain">
                   <option>sales</option>
                   <option>finance</option>
-                  <option>hr</option>
+                  <option>hr</option><option>supply_chain</option><option>risk_compliance</option>
                 </select>
               </label>
               <div class="actions">
@@ -152,7 +152,9 @@
             </div>
 </div></section><section id="knowledge" class="page" hidden><h1>制度文档入湖与同步</h1>            <form id="ingest" class="card">
               <h2>域制度文档入湖</h2>
-              <label>制度所属域<select id="policyDomain"><option>sales</option><option>finance</option><option>hr</option></select></label>
+              <label>制度所属域<select id="policyDomain"><option>sales</option><option>finance</option><option>hr</option><option>supply_chain</option><option>risk_compliance</option></select></label>
+              <label>目标制度文件<select id="docTarget"></select></label>
+              <label>上传修订文件（最大 8 MiB）<input id="docFile" type="file" accept=".md,.txt,.pdf,.docx,.xlsx"></label>
               <p id="docPath" class="mono"></p>
               <label for="document">制度正文</label>
               <textarea id="document" required rows="5"></textarea>

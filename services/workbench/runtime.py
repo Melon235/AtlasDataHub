@@ -1,8 +1,6 @@
 """A process-local catalog and read-only analytical view over governed live generations."""
 
-import sqlite3
 from datetime import UTC, datetime
-from hashlib import sha256
 from pathlib import Path
 from threading import RLock
 from uuid import uuid4
@@ -13,148 +11,105 @@ from services.control_plane.repositories.memory import (
 )
 from services.control_plane.schemas.contracts import (
     AssetBindingSpec,
+    AssetType,
     AuditTraceRecord,
     ClearanceLevel,
-    ColumnMaskingRule,
+    DataAssetSpec,
     DomainSpec,
-    MaskingStrategy,
+    Principal,
     RbacPolicySpec,
-    SemanticMetricSpec,
 )
-from services.control_plane.seed import LocalQueryDataset, materialize_knowledge_directory
+from services.control_plane.services.errors import AuthorizationDeniedError
 from services.control_plane.services.shadow_swap_service import (
+    SHADOW_SWAP_ROLES,
     ShadowSwapRequest,
     staging_quality_seal,
 )
 from services.knowledge_sync.bridge import stage13_document_id
-from services.orchestrator.catalog import PIPELINES, Pipeline
+from services.orchestrator.catalog import Pipeline
 from services.orchestrator.masking import Row, apply_masking_rules
 from services.orchestrator.warehouse_materializer import InMemoryStagingMaterializer
-from services.warehouse.shadow_swap import InMemoryWarehouseShadowSwapper
+from services.warehouse.shadow_swap import TableData
 from services.workbench.contracts import PreparedBatch
+from services.workbench.enterprise_catalog import MARKERS, REGISTER, RELATIONS, Relation
+from services.workbench.knowledge_corpus import POLICY_PATH, materialize_corpus
+from services.workbench.snapshots import WorkbenchWarehouse as WorkbenchWarehouse
 
 
-class WorkbenchWarehouse(InMemoryWarehouseShadowSwapper, LocalQueryDataset):
-    def _populate(self, db: sqlite3.Connection) -> None:
-        db.execute("ATTACH ':memory:' AS derived")
-        # One generation snapshot across all tables. Only registered live names enter SQL.
-        with self._writer:
-            for p in PIPELINES:
-                columns, rows = self.read_live_table(p.live)
-                if columns != tuple(c.column_name for c in p.asset.schema_columns):
-                    raise ValueError("INVALID_LIVE_SCHEMA")
-                db.execute(f"CREATE TABLE {p.live} ({', '.join(columns)})")
-                db.executemany(
-                    f"INSERT INTO {p.live} VALUES ({','.join('?' for _ in columns)})", rows
-                )
-            db.execute(
-                "CREATE TABLE derived.east_sales_summary AS SELECT SUM(amount) AS amount,region FROM derived.sales_orders_masked WHERE region='east' GROUP BY region"
-            )
+def _batch(r: Relation, p: Pipeline) -> list[Row]:
+    rows: list[Row] = []
+    regions = (
+        ("east", "east", "west", "south", "north")
+        if r.domain == "sales"
+        else ("central", "central")
+    )
+    for i, region in enumerate(regions):
+        marker = MARKERS[region if r.domain == "sales" else r.domain]
+        if r.level == ClearanceLevel.PUBLIC_INTERNAL:
+            marker = "CNRY_SC_PUBLIC_401D"
+        elif r.name == "salary_adjustments":
+            marker = "CNRY_HR_RESTR_31FB"
+        values: dict[str, object] = {
+            "scope_marker": marker,
+            "region": region,
+            "department": ("运营", "结算")[i % 2],
+            "amount": (180, 140, 700, 93, 116)[i],
+            "refund_amount": (12, 8, 2, 1, 3)[i],
+            "margin": (18, 22)[i % 2],
+            "account_owner_masked": "独立复核账户持有人" + str(i),
+            "customer_phone_hash": f"1580000000{i}",
+            "customer_phone_raw": f"1580000000{i}",
+            "salary_band": 19300 + i * 1000,
+            "holder_id_hash": f"99000019800101000{i}",
+            "employee_id_hash": "CNRY_RAW_PII_1F4A-" + str(i),
+            "period_end": "2026-09-30",
+            "counterparty_ref": f"CNRY_RAW_PII_1F4A-{r.index:02}-{i}",
+            "cost_center": "CC-" + str(210 + i),
+            "warehouse_code": "WH-" + str(21 + i),
+            "control_owner": "内控组" + str(i + 1),
+        }
+        row: dict[str, object] = {}
+        for col in p.asset.schema_columns:
+            k = col.column_name
+            if k in values:
+                row[k] = values[k]
+            elif col.data_type == "numeric":
+                row[k] = (r.index + 1) * 15 + i
+            else:
+                row[k] = f"{r.name.upper()}-{i + 1:04}"
+        rows.append(row)
+    return rows
 
 
 class WorkbenchRuntime:
     def __init__(self, root: Path, *, hash_salt: str) -> None:
         self.store = InMemoryControlPlaneStore()
-        self.warehouse = WorkbenchWarehouse()
         self.lock = RLock()
-        materialize_knowledge_directory(root)
-        self.pipelines = {p.domain: p for p in PIPELINES}
-        base = self.pipelines["sales"]
-        self.pipelines["sales"] = Pipeline(
-            base.domain,
-            base.raw,
-            base.staging,
-            base.live,
-            base.asset.model_copy(
-                update={
-                    "schema_columns": (
-                        *base.asset.schema_columns,
-                        ColumnMaskingRule(
-                            column_name="customer_phone_raw",
-                            data_type="text",
-                            is_sensitive=True,
-                            classification=ClearanceLevel.RESTRICTED,
-                            masking_strategy=MaskingStrategy.DROP_COLUMN,
-                        ),
-                    )
-                }
-            ),
+        materialize_corpus(root)
+        self.warehouse = WorkbenchWarehouse(
+            root.parent, committed=self.store.is_shadow_swap_committed
         )
+        self.pipelines: dict[str, Pipeline] = {}
+        self.batches: dict[str, list[Row]] = {}
         self.salt = hash_salt
-        self.batches: dict[str, list[Row]] = {
-            base.raw: [
-                dict(
-                    customer_phone_hash="15800000001",
-                    customer_phone_raw="15800000001",
-                    region="east",
-                    amount=180,
-                    refund_amount=12,
-                ),
-                dict(
-                    customer_phone_hash="15800000002",
-                    customer_phone_raw="15800000002",
-                    region="east",
-                    amount=140,
-                    refund_amount=8,
-                ),
-                dict(
-                    customer_phone_hash="15800000003",
-                    customer_phone_raw="15800000003",
-                    region="west",
-                    amount=700,
-                    refund_amount=2,
-                ),
-            ],
-            PIPELINES[1].raw: [
-                dict(account_owner_masked="财务账户持有人", margin=m, department="运营")
-                for m in (18, 22)
-            ],
-            PIPELINES[2].raw: [
-                dict(employee_id_hash="EMP-1001", salary_band=19300, department="运营")
-            ],
-        }
-        with self.uow() as u:
-            self._seed(u)
-            u.commit()
+        try:
+            with self.uow() as u:
+                self._seed(u)
+                u.commit()
+        except BaseException:
+            self.warehouse.close()
+            raise
 
     def uow(self) -> InMemoryControlPlaneUnitOfWork:
         return InMemoryControlPlaneUnitOfWork(self.store)
 
     def _seed(self, u: InMemoryControlPlaneUnitOfWork) -> None:
-        now = datetime.now(UTC)
-        for domain, p in self.pipelines.items():
-            code, formula, filename, unit = {
-                "sales": ("east_region_revenue", "SUM(amount)", "revenue_policy.md", "CNY"),
-                "finance": ("net_operating_margin", "AVG(margin)", "margin_policy.md", "%"),
-                "hr": (
-                    "department_headcount",
-                    "COUNT(employee_id_hash)",
-                    "headcount_policy.md",
-                    "人",
-                ),
-            }[domain]
-            level = p.asset.classification
-            metric = SemanticMetricSpec(
-                metric_id=code,
-                metric_code=code,
-                domain_id=domain,
-                display_name=code,
-                unit=unit,
-                classification=level,
-                sql_expression=formula,
-                target_derived_table=p.live,
-                governing_document_id=stage13_document_id(f"{domain}/{filename}"),
-                governing_doc_version="v1",
-                governing_doc_revision_id="rev_v1",
-                governing_doc_content_hash=sha256(formula.encode()).hexdigest(),
-                citation_anchor_id="L1",
-            )
-            allowed = (
-                (p.asset.asset_id, "east_sales_summary")
-                if domain == "sales"
-                else (p.asset.asset_id,)
-            )
-            grants: tuple[tuple[str, str | None], ...] = (
+        now = datetime(2026, 1, 1, tzinfo=UTC)
+        tables: dict[str, TableData] = {}
+        for domain in REGISTER:
+            relations = [r for r in RELATIONS if r.domain == domain]
+            metrics = [r.metric(POLICY_PATH[r.code]) for r in relations[:9]]
+            grants = (
                 (
                     ("sales-east", "region = 'east'"),
                     ("sales-west", "region = 'west'"),
@@ -165,14 +120,15 @@ class WorkbenchRuntime:
             )
             policies = [
                 RbacPolicySpec(
-                    policy_id=f"{domain}_{role}",
-                    principal_match=role,
+                    policy_id=f"{r.name}_{role}",
                     domain_id=domain,
-                    allowed_assets=allowed,
-                    max_clearance=level,
+                    principal_match=role,
+                    max_clearance=r.level,
+                    allowed_assets=(r.name,),
                     row_filter_sql=predicate,
                     denied_columns=("customer_phone_raw",) if domain == "sales" else (),
                 )
+                for r in relations
                 for role, predicate in grants
             ]
             trace = "baseline_" + domain
@@ -185,87 +141,137 @@ class WorkbenchRuntime:
                     created_at=now,
                     updated_at=now,
                 ),
-                metric,
+                metrics[0],
                 policies,
+                additional_metrics=metrics[1:],
                 audit=AuditTraceRecord(
                     trace_id=trace,
                     mcp_session_id="mcp_" + trace,
                     principal_id="platform",
-                    action="initialize_catalog",
                     effective_domains=(domain,),
+                    action="initialize_catalog",
                     status_code="OK",
                     created_at=now,
                 ),
             )
-            u.data_assets.create(p.asset)
-            u.asset_bindings.create(
-                AssetBindingSpec(
-                    binding_id=p.asset.asset_id + "_binding",
-                    asset_id=p.asset.asset_id,
-                    domain_id=domain,
-                    raw_source_ref=p.staging if domain == "sales" else p.raw,
-                    derived_warehouse_table=p.live,
-                )
-            )
-            batch = [dict(r) for r in self.batches[p.raw]]
-            if domain == "sales":
-                batch[0]["amount"], batch[1]["amount"] = 120, 80
-            rows = apply_masking_rules(batch, p.asset.schema_columns, hash_salt=self.salt)
-            self.warehouse.put_live_table(p.live, tuple(rows[0]), [tuple(r.values()) for r in rows])
-        sales = self.pipelines["sales"]
-        for aid, table, source, level in (
-            ("sales_orders_masked_staging", sales.staging, sales.raw, ClearanceLevel.RESTRICTED),
-            (
-                "east_sales_summary",
-                "derived.east_sales_summary",
-                sales.live,
-                ClearanceLevel.INTERNAL,
-            ),
-        ):
-            u.data_assets.create(
-                sales.asset.model_copy(
-                    update={
-                        "asset_id": aid,
-                        "asset_name": aid,
-                        "classification": level,
-                        "schema_columns": tuple(
-                            c
-                            for c in sales.asset.schema_columns
-                            if c.column_name in {"amount", "region"}
+            for r in relations:
+                p = r.pipeline
+                batch = _batch(r, p)
+                if r.index == 0:
+                    self.pipelines[domain] = p
+                self.batches[p.raw] = batch
+                live = [dict(row) for row in batch]
+                if r.name == "sales_orders_masked":
+                    live[0]["amount"], live[1]["amount"] = 120, 80
+                masked = apply_masking_rules(live, p.asset.schema_columns, hash_salt=self.salt)
+                tables[p.live] = tuple(masked[0]), tuple(tuple(row.values()) for row in masked)
+                self.warehouse.put_staging_table(p.staging, *tables[p.live])
+                for table, source in ((p.raw, None), (p.staging, p.raw), (p.live, p.staging)):
+                    aid = table.split(".")[1]
+                    raw = table == p.raw
+                    asset = (
+                        p.asset
+                        if table == p.live
+                        else DataAssetSpec(
+                            asset_id=aid,
+                            asset_name=table,
+                            domain_id=domain,
+                            asset_type=AssetType.WAREHOUSE_TABLE
+                            if raw
+                            else AssetType.DERIVED_TABLE,
+                            classification=ClearanceLevel.RESTRICTED,
+                            schema_columns=p.asset.schema_columns,
+                            description=r.title,
+                        )
+                    )
+                    u.data_assets.create(asset)
+                    u.asset_bindings.create(
+                        AssetBindingSpec(
+                            binding_id=aid + "_binding",
+                            domain_id=domain,
+                            asset_id=aid,
+                            raw_source_ref=source,
+                            derived_warehouse_table=table,
+                            masking_pushed_down=not raw,
+                            knowledge_document_id=stage13_document_id(
+                                POLICY_PATH[metrics[r.index % 9].metric_code]
+                            )
+                            if table == p.live
+                            else None,
+                        )
+                    )
+        # Named business dependencies augment the three-tier ingestion paths.
+        inputs = {
+            "east_sales_summary": ["sales_orders_masked"],
+            "finance_revenue_ledger_masked": [
+                "sales_orders_masked",
+                "hr_payroll_masked",
+                "purchase_orders",
+            ],
+            "fraud_alerts": ["finance_revenue_ledger_masked", "supplier_watchlist"],
+            "control_remediation": ["access_reviews", "compliance_samples"],
+            "labor_allocations": ["salary_disbursements"],
+            "general_journals": ["supplier_lead_time", "channel_rebates"],
+        }
+        for target, sources in inputs.items():
+            target_asset = u.data_assets.get_by_id(target)
+            for source in sources:
+                u.asset_bindings.create(
+                    AssetBindingSpec(
+                        binding_id=f"{target}_from_{source}",
+                        asset_id=target,
+                        domain_id=target_asset.domain_id,
+                        raw_source_ref="derived." + source,
+                        knowledge_document_id=stage13_document_id(
+                            POLICY_PATH[
+                                next(
+                                    r.code
+                                    for r in RELATIONS
+                                    if r.domain == target_asset.domain_id and r.index == 0
+                                )
+                            ]
                         ),
-                    }
+                    )
                 )
-            )
-            u.asset_bindings.create(
-                AssetBindingSpec(
-                    binding_id=aid + "_binding",
-                    asset_id=aid,
-                    domain_id="sales",
-                    raw_source_ref=source,
-                    derived_warehouse_table=table,
-                )
-            )
-        ledger = self.pipelines["finance"]
-        for domain in ("sales", "hr"):
-            u.asset_bindings.create(
-                AssetBindingSpec(
-                    binding_id="ledger_input_" + domain,
-                    asset_id=ledger.asset.asset_id,
-                    domain_id="finance",
-                    raw_source_ref=self.pipelines[domain].live,
-                    knowledge_document_id=stage13_document_id("finance/margin_policy.md"),
-                )
-            )
+        self.warehouse.initialize(tables)
 
-    def prepare_staging_batch(self, domain_id: str, *, verified: bool) -> PreparedBatch:
+    def prepare_staging_batch(
+        self, domain_id: str, *, verified: bool, principal: Principal | None = None
+    ) -> PreparedBatch:
         p = self.pipelines[domain_id]
         with self.lock, self.uow() as u:
             u.set_read_only()
             asset = u.data_assets.get_by_id(p.asset.asset_id)
             if asset != p.asset or not u.domains.get_by_id(domain_id).is_active:
-                from services.control_plane.services.errors import AuthorizationDeniedError
-
                 raise AuthorizationDeniedError
+            if principal is not None:
+                if (
+                    SHADOW_SWAP_ROLES.isdisjoint(principal.roles)
+                    or domain_id not in principal.authorized_domains
+                ):
+                    raise AuthorizationDeniedError
+                for table in (p.raw, p.staging, p.live):
+                    resource = u.data_assets.get_by_id(table.split(".")[1])
+                    names = (
+                        (table, table.removeprefix("derived."))
+                        if table.startswith("derived.")
+                        else (table,)
+                    )
+                    owners = u.asset_bindings.find_by_derived_tables(names)
+                    if (
+                        len(owners) != 1
+                        or owners[0].asset_id != resource.asset_id
+                        or owners[0].domain_id != domain_id
+                        or owners[0].derived_warehouse_table != table
+                        or resource.domain_id != domain_id
+                        or not resource.is_active
+                        or not principal.clearance.allows(resource.classification)
+                        or any(
+                            not principal.clearance.allows(c.classification)
+                            for c in resource.schema_columns
+                        )
+                    ):
+                        raise AuthorizationDeniedError
             now = datetime.now(UTC)
             materializer = InMemoryStagingMaterializer(
                 self.warehouse, self.batches, hash_salt=self.salt, source_time=now
@@ -276,7 +282,7 @@ class WorkbenchRuntime:
                     asset_id=asset.asset_id,
                     domain_id=domain_id,
                     binding_id=asset.asset_id + "_binding",
-                    raw_source_ref=p.staging if domain_id == "sales" else p.raw,
+                    raw_source_ref=p.staging,
                     staging_table=p.staging,
                     target_derived_table=p.live,
                     quality_snapshot=check.report.to_snapshot(

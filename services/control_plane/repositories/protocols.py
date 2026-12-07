@@ -40,6 +40,7 @@ class DomainRepository(MutableRepository[DomainSpec], Protocol):
         policies: Sequence[RbacPolicySpec],
         *,
         audit: AuditTraceRecord,
+        additional_metrics: Sequence[SemanticMetricSpec] = (),
     ) -> None: ...
 
     def lock_epoch_for_recovery(self, domain_id: str) -> None: ...

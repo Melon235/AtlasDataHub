@@ -11,7 +11,7 @@ from langsmith import tracing_context
 
 from services.assistant.graph import build_assistant_graph
 from services.assistant.llm_adapter import IntranetSynthesisError
-from services.assistant.planner import candidate_table
+from services.assistant.planner import CatalogRoutingEntry, candidate_table
 from services.assistant.state import (
     AssistantExecutionOutput,
     AssistantGraphState,
@@ -29,18 +29,26 @@ from services.control_plane.repositories.errors import (
 )
 from services.control_plane.repositories.protocols import ControlPlaneUnitOfWork
 from services.control_plane.schemas.contracts import (
+    AssetBindingSpec,
     AuditTraceRecord,
     ConflictSeverity,
+    DocumentVersionConstraints,
     LineageSubgraph,
     Principal,
     RetryClass,
     SqlDecisionOutcome,
 )
+from services.control_plane.schemas.physical_names import collision_key
 from services.control_plane.services.errors import AuthorizationDeniedError, ScopeValidationError
 from services.control_plane.services.governance_service import (
     ConcurrencyRetryPolicy,
     _record,
     _trace,
+)
+from services.data_mcp.policy_compiler import (
+    PolicyCompilationContext,
+    asset_policies,
+    metric_expression_permitted,
 )
 from services.mcp_clients.data_mcp_client import DataMcpClient
 from services.mcp_clients.fanout import DualMcpFanOutCoordinator, DualMcpFanOutRequest
@@ -72,35 +80,104 @@ class _QueryTools:
         self.observed_block: Literal["TERMINAL_BLOCK", "SECURITY_BLOCKED"] | None = None
         self.preparation_error: str | None = None
         self.target_table: str | None = None
+        self.repair_binding: AssetBindingSpec | None = None
+        self.catalog_epochs: dict[str, int] = {}
         self.epochs: dict[str, int] | None = None
+
+    def routing_catalog(self) -> tuple[CatalogRoutingEntry, ...]:
+        try:
+            domains = self.p.resolve_effective_domains(self.req.requested_domains)
+        except ValueError:
+            raise AuthorizationDeniedError from None
+        with self.factory() as u:
+            u.set_read_only()
+            self.catalog_epochs = u.domains.get_domain_epochs(domains)
+            active = tuple(d for d in domains if u.domains.get_by_id(d).is_active)
+            if not active:
+                raise AuthorizationDeniedError
+            p = self.p
+            grants = u.rbac_policies.list_for_principals(
+                (p.principal_id, *p.roles, *(f"role:{role}" for role in p.roles)), active
+            )
+            assets = {a.asset_id: a for a in u.data_assets.list_by_scope(active, p.clearance)}
+            metrics = u.semantic_metrics.list_by_scope(active, p.clearance)
+            names = {m.target_derived_table for m in metrics}
+            table = candidate_table(self.req.sql_override)
+            if table:
+                names.add(table)
+            aliases = {n.removeprefix("derived.") for n in names if n.startswith("derived.")}
+            aliases.update("derived." + n for n in names if "." not in n)
+            bindings: dict[str, list[AssetBindingSpec]] = {}
+            for b in (
+                u.asset_bindings.find_by_derived_tables(sorted(names | aliases)) if names else ()
+            ):
+                if b.derived_warehouse_table:
+                    bindings.setdefault(b.derived_warehouse_table, []).append(b)
+            ctx = PolicyCompilationContext(
+                trace_id=self.trace,
+                principal=p,
+                effective_domains=domains,
+                domain_epochs=self.catalog_epochs,
+                assets_by_id=assets,
+                policies=tuple(grants),
+                bindings_by_derived_table={k: tuple(v) for k, v in bindings.items()},
+            )
+
+            def authorized_binding(name: str) -> AssetBindingSpec | None:
+                key = collision_key(name)
+                short = key.removeprefix("derived.")
+                spellings = (short, "derived." + short) if "." not in short else (key,)
+                matches = [b for k in spellings for b in ctx.bindings_by_derived_table.get(k, ())]
+                if len(matches) == 1:
+                    owner = matches[0]
+                    asset = assets.get(owner.asset_id)
+                    schema = key.partition(".")[0]
+                    if (
+                        asset
+                        and asset.domain_id == owner.domain_id
+                        and owner.masking_pushed_down
+                        and owner.derived_warehouse_table in spellings
+                        and schema
+                        not in {"raw_restricted", "staging_derived", "information_schema"}
+                        and not schema.startswith("pg_")
+                        and asset_policies(ctx, asset)
+                    ):
+                        return owner
+                return None
+
+            self.repair_binding = authorized_binding(table) if table else None
+            entries = []
+            for m in metrics:
+                owner = authorized_binding(m.target_derived_table)
+                if owner and owner.domain_id == m.domain_id and metric_expression_permitted(m, ctx):
+                    entries.append(
+                        CatalogRoutingEntry(
+                            m.domain_id,
+                            m.metric_code,
+                            m.display_name,
+                            m.target_derived_table,
+                            owner.asset_id,
+                            m.governing_document_id,
+                        )
+                    )
+            return tuple(entries)
 
     async def prepare(self, plan: AssistantPlan) -> AssistantPlan:
         def catalog() -> str | None:
             with self.factory() as u:
                 u.set_read_only()
                 self.epochs = u.domains.get_domain_epochs(plan.domains)
+                if any(self.catalog_epochs.get(d) != epoch for d, epoch in self.epochs.items()):
+                    raise AuthorizationDeniedError
                 if any(not u.domains.get_by_id(d).is_active for d in plan.domains):
                     raise AuthorizationDeniedError
-                table = candidate_table(plan.sql)
-                if table:
-                    bindings = u.asset_bindings.find_by_derived_table(table)
-                    if len(bindings) == 1 and bindings[0].domain_id in plan.domains:
-                        self.target_table = bindings[0].derived_warehouse_table
-                        return bindings[0].asset_id
-                if not plan.metric_code:
-                    return plan.asset_id
-                metrics = u.semantic_metrics.list_by_scope(plan.domains, self.p.clearance)
-                for metric in metrics:
-                    if (
-                        metric.metric_code == plan.metric_code
-                        and metric.domain_id == plan.metric_domain_id
-                    ):
-                        matches = u.asset_bindings.find_by_derived_table(
-                            metric.target_derived_table
-                        )
-                        if len(matches) == 1 and matches[0].domain_id == metric.domain_id:
-                            return matches[0].asset_id
-                return None
+                if candidate_table(plan.sql):
+                    binding = self.repair_binding
+                    if binding and binding.domain_id in plan.domains:
+                        self.target_table = binding.derived_warehouse_table
+                        return binding.asset_id
+                    return None
+                return plan.asset_id
 
         asset = await asyncio.to_thread(catalog)
         self.p = self.p.model_copy(update={"authorized_domains": plan.domains})
@@ -140,6 +217,11 @@ class _QueryTools:
                 metric_domain_id=plan.metric_domain_id if plan.metric_code else None,
                 requested_domains=plan.domains,
                 rag_query=plan.rag_query,
+                document_version_constraints=DocumentVersionConstraints(
+                    document_id=plan.governing_document_id
+                )
+                if plan.governing_document_id
+                else None,
                 max_evidence=self.req.max_evidence,
                 bypass_cache=self.req.bypass_cache,
             ),
@@ -277,7 +359,8 @@ class AssistantOrchestrationService:
                     if self.synthesizer.mode == "intranet"
                     else self.synthesizer
                 )
-                async for frame in build_assistant_graph(port, synthesizer).astream(
+                catalog = await asyncio.to_thread(port.routing_catalog)
+                async for frame in build_assistant_graph(port, synthesizer, catalog).astream(
                     state, stream_mode="values"
                 ):
                     latest = frame

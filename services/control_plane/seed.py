@@ -5,6 +5,7 @@ import fcntl
 import json
 import os
 import sqlite3
+from abc import ABC, abstractmethod
 from contextlib import closing
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -47,7 +48,7 @@ INTERNAL, CONFIDENTIAL, RESTRICTED = (
     ClearanceLevel.RESTRICTED,
 )
 STAMP = datetime(2026, 1, 1, tzinfo=UTC)
-DEMO_PERSONAS = {
+PRESET_PRINCIPALS = {
     "alice": Principal(
         principal_id="alice",
         subject="alice",
@@ -78,6 +79,8 @@ DEMO_PERSONAS = {
         clearance=RESTRICTED,
     ),
 }
+
+DEMO_PERSONAS = PRESET_PRINCIPALS
 
 # Domain, metric code, document path component, formula, current text and unit.
 _DOCS = (
@@ -146,7 +149,7 @@ _TARGET = {
 }
 
 
-def materialize_demo_knowledge_dir(root: Path) -> None:
+def materialize_knowledge_directory(root: Path) -> None:
     # Bootstrap only a fresh directory. Never overwrite an operator's serving ACL
     # or truncate an existing inode through a shared-tree link.
     with _root_fd(root, create=True) as root_fd:
@@ -179,6 +182,9 @@ def materialize_demo_knowledge_dir(root: Path) -> None:
             os.open(".atlasrag-mcp.json", create, 0o640, dir_fd=root_fd), "wb"
         ) as manifest:
             manifest.write(json.dumps({"documents": documents}, ensure_ascii=False).encode())
+
+
+materialize_demo_knowledge_dir = materialize_knowledge_directory
 
 
 def seed_control_plane_uow(uow: ControlPlaneUnitOfWork) -> None:
@@ -305,8 +311,11 @@ def seed_control_plane_uow(uow: ControlPlaneUnitOfWork) -> None:
         )
 
 
-class DemoWarehouseDataset:
+class LocalQueryDataset(ABC):
     """Evaluate the compiler's actual projected query over synthetic in-memory tables."""
+
+    @abstractmethod
+    def _populate(self, db: sqlite3.Connection) -> None: ...
 
     async def execute(
         self, *, decision: CompiledSqlDecision, max_payload_bytes: int, cancel_handle: CancelHandle
@@ -339,20 +348,8 @@ class DemoWarehouseDataset:
         start = monotonic()
         cancel_handle.check()
         with closing(sqlite3.connect(":memory:")) as db:
-            db.executescript("""
-                ATTACH ':memory:' AS derived_sales;
-                ATTACH ':memory:' AS derived_finance;
-                ATTACH ':memory:' AS derived_hr;
-                CREATE TABLE derived_sales.orders_masked(amount REAL, refund_amount REAL, region TEXT, customer_phone_raw TEXT);
-                INSERT INTO derived_sales.orders_masked VALUES (120,10,'east',NULL),(80,5,'east',NULL),(700,0,'west',NULL);
-                CREATE TABLE derived_sales.east_sales_summary(amount REAL, region TEXT);
-                INSERT INTO derived_sales.east_sales_summary VALUES (200,'east');
-                CREATE TABLE derived_finance.revenue_ledger_masked(margin REAL, department TEXT);
-                INSERT INTO derived_finance.revenue_ledger_masked VALUES (18,'A'),(22,'B');
-                CREATE TABLE derived_hr.payroll_masked_v1(employee_id INTEGER, department TEXT);
-                INSERT INTO derived_hr.payroll_masked_v1 VALUES (1,'A'),(2,'B');
-                PRAGMA query_only=ON;
-            """)
+            self._populate(db)
+            db.execute("PRAGMA query_only=ON")
             db.set_progress_handler(
                 lambda: int(
                     cancel_handle.cancelled
@@ -402,3 +399,21 @@ class DemoWarehouseDataset:
         if len(result.model_dump_json().encode()) > max_payload_bytes:
             raise WarehouseExecutionError
         return result
+
+
+class DemoWarehouseDataset(LocalQueryDataset):
+    def _populate(self, db: sqlite3.Connection) -> None:
+        db.executescript("""
+                ATTACH ':memory:' AS derived_sales;
+                ATTACH ':memory:' AS derived_finance;
+                ATTACH ':memory:' AS derived_hr;
+                CREATE TABLE derived_sales.orders_masked(amount REAL, refund_amount REAL, region TEXT, customer_phone_raw TEXT);
+                INSERT INTO derived_sales.orders_masked VALUES (120,10,'east',NULL),(80,5,'east',NULL),(700,0,'west',NULL);
+                CREATE TABLE derived_sales.east_sales_summary(amount REAL, region TEXT);
+                INSERT INTO derived_sales.east_sales_summary VALUES (200,'east');
+                CREATE TABLE derived_finance.revenue_ledger_masked(margin REAL, department TEXT);
+                INSERT INTO derived_finance.revenue_ledger_masked VALUES (18,'A'),(22,'B');
+                CREATE TABLE derived_hr.payroll_masked_v1(employee_id INTEGER, department TEXT);
+                INSERT INTO derived_hr.payroll_masked_v1 VALUES (1,'A'),(2,'B');
+                PRAGMA query_only=ON;
+            """)

@@ -63,6 +63,7 @@ from services.mcp_clients.data_mcp_client import DataMcpClient
 from services.mcp_clients.fanout import DualMcpFanOutCoordinator
 from services.mcp_clients.transport import McpEndpointConfig
 from services.warehouse.shadow_swap import PostgresWarehouseShadowSwapper, WarehouseWriterConnection
+from services.workbench.contracts import WorkbenchConfig, WorkbenchStagingController
 
 
 class HealthzResponse(FrozenContractModel):
@@ -78,6 +79,9 @@ def create_control_plane_app(
     auth_config: JwtAuthConfig | None = None,
     uow_factory: Callable[[], AbstractContextManager[ControlPlaneUnitOfWork]] | None = None,
     *,
+    workbench_enabled: bool = False,
+    workbench_config: WorkbenchConfig | None = None,
+    workbench_stager: WorkbenchStagingController | None = None,
     assistant_service: AssistantOrchestrationService | None = None,
     shadow_swapper: WarehouseShadowSwapper | None = None,
     knowledge_writer: KnowledgeDirectoryWriter | None = None,
@@ -108,11 +112,23 @@ def create_control_plane_app(
     )
 
     def _resolve_auth_service() -> JwtAuthService:
+        if workbench_enabled and (
+            auth_config is None or auth_config.signing_secret == os.environ.get("ATLAS_JWT_SECRET")
+        ):
+            raise PersistenceNotConfiguredError
         effective_config = auth_config if auth_config is not None else JwtAuthConfig.from_env()
         effective_config.require_separate_key(lineage_redaction_secret)
         return JwtAuthService(effective_config)
 
     require_principal = build_require_principal_dependency(_resolve_auth_service)
+
+    local = (workbench_config or WorkbenchConfig()) if workbench_enabled else None
+    if local:
+        from services.workbench.router import workbench_router
+
+        application.include_router(
+            workbench_router(local, workbench_stager, _resolve_auth_service, require_principal)
+        )
 
     @application.exception_handler(JwtAuthError)
     async def _handle_jwt_auth_error(_request: Request, exc: JwtAuthError) -> JSONResponse:
@@ -160,6 +176,8 @@ def create_control_plane_app(
 
     @contextmanager
     def control_uow() -> Iterator[ControlPlaneUnitOfWork]:
+        if local:
+            raise PersistenceNotConfiguredError
         dsn = os.environ.get("CONTROL_PLANE_POSTGRES_DSN", "").strip()
         if not dsn:
             raise PersistenceNotConfiguredError
@@ -180,6 +198,8 @@ def create_control_plane_app(
     def swap_service() -> ShadowSwapService:
         if shadow_swapper is not None:
             return ShadowSwapService(factory, shadow_swapper)
+        if local:
+            raise PersistenceNotConfiguredError
         dsn = os.environ.get("WAREHOUSE_WRITER_POSTGRES_DSN", "").strip()
         if not dsn:
             raise PersistenceNotConfiguredError
@@ -192,6 +212,8 @@ def create_control_plane_app(
     def knowledge_service() -> KnowledgeSyncService:
         writer, runner = knowledge_writer, atlasrag_sync_runner
         if writer is None or runner is None:
+            if local:
+                raise PersistenceNotConfiguredError
             root = os.environ.get("SHARED_KNOWLEDGE_ROOT", "").strip()
             if not root:
                 raise PersistenceNotConfiguredError
@@ -208,17 +230,21 @@ def create_control_plane_app(
         if runtime is None:
             try:
                 data_config = McpEndpointConfig(
-                    endpoint_url=os.environ.get("DATA_MCP_URL", ""),
+                    endpoint_url=f"http://127.0.0.1:{local.data_port}/mcp"
+                    if local
+                    else os.environ.get("DATA_MCP_URL", ""),
                     target_audience=McpTargetAudience.DATA_MCP,
                 )
                 rag_config = McpEndpointConfig(
-                    endpoint_url=os.environ.get("ATLASRAG_MCP_URL", ""),
+                    endpoint_url=f"http://127.0.0.1:{local.rag_port}/mcp"
+                    if local
+                    else os.environ.get("ATLASRAG_MCP_URL", ""),
                     target_audience=McpTargetAudience.RAG_MCP,
                 )
             except ValueError:
                 raise AssistantUnconfiguredError from None
             auth = _resolve_auth_service()
-            data = DataMcpClient(data_config, auth)
+            data = DataMcpClient(data_config, auth, show_local_query_plan=local is not None)
             rag = AtlasRagMcpClient(rag_config, auth)
             clients.extend((data, rag))
             runtime = AssistantOrchestrationService(
@@ -276,7 +302,7 @@ def create_control_plane_app(
 
     @application.exception_handler(RequestValidationError)
     async def invalid_request(request: Request, exc: RequestValidationError) -> JSONResponse:
-        if request.url.path.startswith("/api/v1/"):
+        if request.url.path.startswith(("/api/v1/", "/api/workbench/")):
             return JSONResponse(
                 status_code=422, content={"status": "DENIED", "reason_code": "INVALID_REQUEST"}
             )

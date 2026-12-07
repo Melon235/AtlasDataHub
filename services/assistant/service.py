@@ -163,6 +163,7 @@ class _QueryTools:
             panel = AssistantSqlPanel(
                 submitted_sql=self.req.sql_override or plan.sql,
                 rewritten_sql=plan.sql if attempt > 1 else None,
+                compiled_sql=d.compiled_sql if d and reply.status == "OK" else None,
                 target_table=self.target_table
                 if d and d.outcome == SqlDecisionOutcome.ALLOW
                 else None,

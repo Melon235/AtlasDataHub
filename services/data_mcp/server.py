@@ -244,10 +244,12 @@ class _ToolRuntime:
         sql_cache: SqlCacheBackend | None = None,
         execution_config: ExecutionEngineConfig | None = None,
         lineage_redaction_secret: bytes | None = None,
+        show_local_query_plan: bool = False,
     ) -> None:
         self.uow = uow_factory if uow_factory is not None else _control_uow
         self.lineage = LineageGraphService(redaction_secret=lineage_redaction_secret)
         self.uses_warehouse_dsn = warehouse_executor is None
+        self.show_local_query_plan = show_local_query_plan and not self.uses_warehouse_dsn
         executor = (
             warehouse_executor
             if warehouse_executor is not None
@@ -285,11 +287,14 @@ class _ToolRuntime:
             self.pending.discard(task)
         if outcome.status == "OK" and self.uses_warehouse_dsn:
             _warehouse_dsn()  # Also fail closed on a pre-populated external cache hit.
+        summary = outcome.decision.model_dump(mode="json", include=_DECISION_FIELDS)
+        if self.show_local_query_plan and outcome.status == "OK" and outcome.result is not None:
+            summary["compiled_sql"] = outcome.decision.compiled_sql
         return {
             "status": outcome.status,
             "reason_code": outcome.reason_code,
             "cache_status": outcome.cache_status,
-            "decision": outcome.decision.model_dump(mode="json", include=_DECISION_FIELDS),
+            "decision": summary,
             "result": outcome.result.model_dump(mode="json")
             if outcome.status == "OK" and outcome.result is not None
             else None,
@@ -471,10 +476,16 @@ def create_data_mcp_app(
     sql_cache: SqlCacheBackend | None = None,
     execution_config: ExecutionEngineConfig | None = None,
     lineage_redaction_secret: bytes | None = None,
+    show_local_query_plan: bool = False,
 ) -> ASGIApp:
     """Build the Streamable HTTP ASGI app wrapped with Fail-Closed internal JWT verification."""
     runtime = _ToolRuntime(
-        uow_factory, warehouse_executor, sql_cache, execution_config, lineage_redaction_secret
+        uow_factory,
+        warehouse_executor,
+        sql_cache,
+        execution_config,
+        lineage_redaction_secret,
+        show_local_query_plan,
     )
     mcp_server = build_fastmcp_server(runtime)
     streamable_app = mcp_server.streamable_http_app()

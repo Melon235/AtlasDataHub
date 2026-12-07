@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>AtlasDataHub · 多域数据与知识治理中台</title>
+    <link rel="stylesheet" href="/workbench/assets/app.css">
+    <script defer src="/workbench/assets/app.js"></script>
+  </head>
+  <body>
+    <svg class="symbols" aria-hidden="true">
+      <defs>
+        <symbol id="i-query" viewBox="0 0 24 24">
+          <path d="M4 5h16v12H9l-5 4zM8 10h8M8 13h5"/>
+        </symbol>
+        <symbol id="i-map" viewBox="0 0 24 24">
+          <path d="M6 6h12M12 6v12M6 18h12"/>
+          <rect x="3" y="3" width="5" height="5" rx="1"/>
+          <rect x="16" y="3" width="5" height="5" rx="1"/>
+          <rect x="3" y="16" width="5" height="5" rx="1"/>
+          <rect x="16" y="16" width="5" height="5" rx="1"/>
+        </symbol>
+        <symbol id="i-stack" viewBox="0 0 24 24">
+          <path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/>
+        </symbol>
+        <symbol id="i-shield" viewBox="0 0 24 24">
+          <path d="m12 2 8 3v6c0 5-4 9-8 11-4-2-8-6-8-11V5zM8 12l3 3 5-6"/>
+        </symbol>
+        <symbol id="i-chart" viewBox="0 0 24 24">
+          <path d="M3 3v17h18M7 15v-4m5 4V6m5 9V9"/>
+        </symbol>
+        <symbol id="i-ledger" viewBox="0 0 24 24">
+          <rect x="4" y="3" width="16" height="18" rx="2"/>
+          <path d="M8 8h8M8 12h3m2 0h3M8 16h3m2 0h3"/>
+        </symbol>
+      </defs>
+    </svg>
+    <header class="top">
+      <div class="brand">
+        <svg viewBox="0 0 34 34" aria-hidden="true">
+          <path fill="#5149c6" d="m17 1 15 8-15 8L2 9z"/>
+          <path fill="#827be6" d="m2 13 15 8 15-8v5l-15 8-15-8z"/>
+          <path fill="#4742ae" d="m2 22 15 8 15-8v4l-15 8-15-8z"/>
+        </svg>
+        <b>AtlasDataHub</b>
+        <span>· 多域数据与知识治理中台</span>
+      </div>
+      <div class="topmeta">
+        <span class="chip">
+          <i></i>Control Plane <b id="port">:8100</b>
+        </span>
+        <span class="local">ADR-003 Pure Local</span>
+        <a class="daglink" hidden target="_blank" rel="noopener noreferrer">Dagster 编排台 ↗</a>
+      </div>
+    </header>
+    <div class="layout">
+      <aside class="rail">
+        <nav aria-label="工作台导航">
+          <button data-tab="ask" class="nav current">
+            <svg>
+              <use href="#i-query"/>
+            </svg>智能问数</button>
+          <button data-tab="lineage" class="nav">
+            <svg>
+              <use href="#i-map"/>
+            </svg>权限感知血缘图</button>
+          <button data-tab="publish" class="nav">
+            <svg>
+              <use href="#i-stack"/>
+            </svg>编排发布与入湖</button>
+          <button data-tab="audit" class="nav">
+            <svg>
+              <use href="#i-shield"/>
+            </svg>治理与安全审计</button>
+        </nav>
+        <div class="railfoot">
+          <span class="muted">本地一体化运行模式</span>
+        </div>
+      </aside>
+      <main>
+        <div class="context">
+          <div id="epochs" aria-live="polite"></div>
+          <label class="identity">当前身份 <select id="profile">
+              <option value="alice">Alice · 华东销售分析 (sales · INTERNAL)</option>
+              <option value="bob">Bob · 财务分析 (finance · CONFIDENTIAL)</option>
+              <option value="admin">Admin · 平台管理员 (RESTRICTED)</option>
+            </select>
+          </label>
+        </div>
+        <div id="error" class="error" role="alert" hidden></div>
+        <section id="ask" class="page">
+          <div class="title">
+            <h1>智能问数与安全防线</h1>
+            <span class="scope" id="scope">
+            </span>
+          </div>
+          <div class="scenes">
+            <button data-scene="0">
+              <svg>
+                <use href="#i-chart"/>
+              </svg>
+              <span>
+                <small>销售域</small>华东销售额口径与数据核验</span>
+              <b>↗</b>
+            </button>
+            <button data-scene="1">
+              <svg>
+                <use href="#i-ledger"/>
+              </svg>
+              <span>
+                <small>财务域</small>财务净经营利润率分析</span>
+              <b>↗</b>
+            </button>
+            <button data-scene="2">
+              <svg>
+                <use href="#i-shield"/>
+              </svg>
+              <span>
+                <small>安全策略</small>受限表越权 SQL 拦截验证</span>
+              <b>↗</b>
+            </button>
+          </div>
+          <form id="askForm" class="card editor">
+            <label for="question">业务问题</label>
+            <textarea id="question" required maxlength="4096" rows="2" placeholder="输入业务问题，或选择上方场景"></textarea>
+            <div class="editorbar">
+              <details>
+                <summary>查询选项</summary>
+                <label>SQL 覆盖<textarea id="sql" maxlength="16384" rows="2"></textarea>
+                </label>
+                <label>附带血缘资产 ID<input id="includeAsset" maxlength="128">
+                </label>
+              </details>
+              <button class="primary" id="run">执行问数 →</button>
+            </div>
+          </form>
+          <div id="result" aria-live="polite"></div>
+        </section>
+        <section id="lineage" class="page" hidden>
+          <div class="title">
+            <h1>权限感知血缘图</h1>
+          </div>
+          <div class="lineage-layout">
+            <div class="card">
+              <div class="controls">
+                <label>根资产<select id="asset">
+                  </select>
+                </label>
+                <label>遍历方向<select id="direction">
+                    <option>BOTH</option>
+                    <option>UPSTREAM</option>
+                    <option>DOWNSTREAM</option>
+                  </select>
+                </label>
+                <label>深度<select id="depth">
+                    <option>1</option>
+                    <option>2</option>
+                    <option>3</option>
+                    <option selected>4</option>
+                  </select>
+                </label>
+              </div>
+              <div id="graph"></div>
+            </div>
+            <div id="nodeInfo" class="card">选择节点查看元数据与影响面。</div>
+          </div>
+        </section>
+        <section id="publish" class="page" hidden>
+          <div class="title">
+            <h1>编排发布与知识入湖</h1>
+          </div>
+          <div class="twocol">
+            <div class="card">
+              <h2>写时脱敏与原子发布</h2>
+              <p>校验暂存批次后，由控制面切换线上表并推进域纪元。</p>
+              <label>发布域<select id="domain">
+                  <option>sales</option>
+                  <option>finance</option>
+                  <option>hr</option>
+                </select>
+              </label>
+              <div class="actions">
+                <button id="failBatch">提交未脱敏批次（验证 422 拦截）</button>
+                <button class="primary" id="passBatch">执行写时脱敏并原子切表</button>
+              </div>
+              <a class="daglink" hidden target="_blank" rel="noopener noreferrer">打开 Dagster 编排台 ↗</a>
+              <div id="release"></div>
+            </div>
+            <form id="ingest" class="card">
+              <h2>域制度文档入湖</h2>
+              <p class="mono">sales/revenue_policy.md</p>
+              <label for="document">制度正文</label>
+              <textarea id="document" required rows="5"></textarea>
+              <div class="actions">
+                <button type="button" id="revision">切换修订文案</button>
+                <button class="primary">入湖并同步</button>
+              </div>
+              <div id="receipt"></div>
+              <button type="button" id="recheck" hidden>复查最新销售口径 →</button>
+            </form>
+          </div>
+        </section>
+        <section id="audit" class="page" hidden>
+          <div class="title">
+            <h1>实时治理与安全审计</h1>
+          </div>
+          <div class="card">
+            <div class="controls">
+              <label>筛选记录<select id="filter">
+                  <option>全部</option>
+                  <option>TERMINAL_BLOCK</option>
+                  <option>DENIED</option>
+                  <option>CRITICAL</option>
+                </select>
+              </label>
+              <label class="tick">
+                <input type="checkbox" id="periodic" checked> 每 10 秒刷新</label>
+              <button id="refresh">刷新</button>
+            </div>
+            <div id="events"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </body>
+</html>

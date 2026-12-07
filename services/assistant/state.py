@@ -52,6 +52,7 @@ class AssistantPlan(FrozenContractModel):
 class AssistantSqlPanel(FrozenContractModel):
     submitted_sql: str | None = None
     rewritten_sql: str | None = None
+    compiled_sql: str | None = Field(default=None, exclude_if=lambda value: value is None)
     target_table: str | None = None
     decision_outcome: SqlDecisionOutcome | None = None
     retry_class: RetryClass = RetryClass.NONE

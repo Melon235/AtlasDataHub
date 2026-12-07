@@ -278,7 +278,11 @@ def stage13_document_id(relative_path: str) -> str:
 
 @contextmanager
 def _canonical_sync_view(
-    domain_fd: int, local_name: str, relative_path: str, expected_hash: str
+    domain_fd: int,
+    local_name: str,
+    relative_path: str,
+    expected_hash: str,
+    scratch_dir: Path | None = None,
 ) -> Iterator[int]:
     """Give the CLI its root-relative identity without granting access to sibling domains."""
     with ExitStack() as stack:
@@ -296,7 +300,7 @@ def _canonical_sync_view(
                 data = source.read(MAX_BYTES + 1)
             if len(data) > MAX_BYTES or hashlib.sha256(data).hexdigest() != expected_hash:
                 raise KnowledgeSyncError("SYNC_REVISION_MISMATCH")
-            tmp = Path(stack.enter_context(TemporaryDirectory()))
+            tmp = Path(stack.enter_context(TemporaryDirectory(dir=scratch_dir)))
             target = tmp / relative_path
             target.parent.mkdir(parents=True)
             target.write_bytes(data)
@@ -313,6 +317,8 @@ class SubprocessAtlasRagSyncRunner:
         executable: str = "atlasrag",
         timeout_seconds: float = 30.0,
         runner: Callable[..., subprocess.CompletedProcess[bytes]] = subprocess.run,
+        *,
+        scratch_dir: Path | None = None,
     ) -> None:
         name_pattern = r"[A-Za-z0-9_][A-Za-z0-9_.-]*"
         if not re.fullmatch(rf"/?(?:[A-Za-z0-9_.-]+/)*{name_pattern}", executable) or any(
@@ -321,6 +327,7 @@ class SubprocessAtlasRagSyncRunner:
             raise KnowledgeSyncError("ATLASRAG_SYNC_FAILED")
         if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
             raise KnowledgeSyncError("ATLASRAG_SYNC_FAILED")
+        self._scratch_dir = scratch_dir
         self._root, self._executable, self._timeout, self._run = (
             shared_root,
             executable,
@@ -379,6 +386,7 @@ class SubprocessAtlasRagSyncRunner:
                             relative_path.removeprefix(knowledge_dir_relpath + "/"),
                             relative_path,
                             content_sha256,
+                            self._scratch_dir,
                         )
                     )
                 # A sealed Linux memfd enforces the cap in the kernel, while the CLI

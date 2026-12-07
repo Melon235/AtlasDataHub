@@ -227,13 +227,6 @@ class JwtAuthService:
                 reason_code=AuthErrorReason.DEMO_AUTH_DISABLED,
                 detail="Demo token issuance is disabled in current environment",
             )
-        if len(request.authorized_domains) == 0:
-            raise JwtAuthError(
-                status_code=403,
-                reason_code=AuthErrorReason.AUTHORIZATION_DENIED,
-                detail="Principal must hold at least one authorized domain",
-            )
-
         principal = Principal(
             principal_id=request.principal_id,
             subject=request.subject,
@@ -243,6 +236,19 @@ class JwtAuthService:
             principal_type=PrincipalType.HUMAN_USER,
             tenant_id=request.tenant_id,
         )
+        return self.issue_user_token(principal, now=now)
+
+    def issue_user_token(
+        self, principal: Principal, *, now: datetime | None = None
+    ) -> TokenResponse:
+        """Sign a principal already selected by the trusted host."""
+        if not principal.authorized_domains:
+            raise JwtAuthError(
+                status_code=403,
+                reason_code=AuthErrorReason.AUTHORIZATION_DENIED,
+                detail="Principal must hold at least one authorized domain",
+            )
+
         issued_at = now or datetime.now(UTC)
         ttl = self._config.user_token_ttl_seconds
         expires_at = issued_at + timedelta(seconds=ttl)

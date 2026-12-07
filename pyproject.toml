@@ -73,3 +73,6 @@ files = ["services", "migrations", "scripts", "tests"]
 [[tool.mypy.overrides]]
 module = ["networkx"]
 ignore_missing_imports = true
+
+[tool.setuptools.package-data]
+"services.workbench" = ["static/*.html", "static/*.css", "static/*.js"]

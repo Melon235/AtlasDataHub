@@ -5,7 +5,7 @@ UV_RUN_OFFLINE := UV_OFFLINE=1 $(UV) run --frozen --offline
 ATLAS_ENV_FILE ?= deploy/.env
 COMPOSE_FILE := deploy/docker-compose.yml
 
-.PHONY: setup format format-check lint typecheck architecture-check test verify \
+.PHONY: workbench setup format format-check lint typecheck architecture-check test verify \
 	infra-up-core infra-up-rag infra-up-orchestrator infra-up-full infra-down migrate
 
 setup:
@@ -54,3 +54,6 @@ infra-down:
 
 migrate:
 	$(UV) run --env-file "$(ATLAS_ENV_FILE)" --frozen alembic upgrade head
+
+workbench:
+	$(UV_RUN_OFFLINE) python scripts/run_workbench.py --owner-pid "$$PPID"

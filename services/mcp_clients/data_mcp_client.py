@@ -3,6 +3,7 @@
 import re
 from typing import Any, ClassVar, Literal, Self, TypeVar
 
+import httpx
 from pydantic import Field, ValidationError, model_validator
 
 from services.control_plane.schemas.contracts import (
@@ -23,7 +24,9 @@ from services.control_plane.schemas.contracts import (
 from services.control_plane.services.lineage_service import LineageDirection
 from services.data_mcp.executor import WarehouseQueryResult
 from services.mcp_clients.transport import (
+    InternalMcpTokenMinter,
     InternalToolClient,
+    McpEndpointConfig,
     McpSecurityViolationError,
     effective_domains,
 )
@@ -131,6 +134,9 @@ class DataMcpSqlDecisionSummary(FrozenContractModel):
     applied_limit: int | None = Field(ge=1, le=10000)
     enforced_timeout_ms: int = Field(ge=100, le=5000)
     policy_digest: NonBlankStr
+    compiled_sql: NonBlankStr | None = Field(
+        default=None, max_length=131072, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def _decision(self) -> Self:
@@ -173,7 +179,11 @@ class DataMcpSqlExecutionResponse(_Reply):
                 or self.result.row_count > self.decision.applied_limit
             ):
                 raise ValueError("invalid SQL publication")
-        elif self.result is not None or self.cache_status != "BYPASSED":
+        elif (
+            self.result is not None
+            or self.cache_status != "BYPASSED"
+            or (self.decision and self.decision.compiled_sql is not None)
+        ):
             raise ValueError("unsuccessful SQL returned data")
         return self
 
@@ -193,6 +203,17 @@ class DataMcpClient(InternalToolClient):
             "get_asset_lineage",
         }
     )
+
+    def __init__(
+        self,
+        config: McpEndpointConfig,
+        token_minter: InternalMcpTokenMinter,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+        show_local_query_plan: bool = False,
+    ) -> None:
+        super().__init__(config, token_minter, transport=transport)
+        self.show_local_query_plan = show_local_query_plan
 
     async def _call(
         self,
@@ -309,7 +330,7 @@ class DataMcpClient(InternalToolClient):
         timeout_seconds: float | None = None,
     ) -> DataMcpSqlExecutionResponse:
         domains = effective_domains(principal, requested_domains)
-        return await self._call(
+        response = await self._call(
             DataMcpSqlExecutionResponse,
             principal,
             trace_id,
@@ -317,6 +338,14 @@ class DataMcpClient(InternalToolClient):
             {"sql": sql, "requested_domains": domains, "bypass_cache": bypass_cache},
             timeout_seconds,
         )
+
+        if (
+            response.decision
+            and response.decision.compiled_sql is not None
+            and not self.show_local_query_plan
+        ):
+            raise McpSecurityViolationError()
+        return response
 
     async def get_asset_lineage(
         self,

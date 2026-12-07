@@ -1,0 +1,53 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 810" role="img" aria-labelledby="title desc" font-family="system-ui, sans-serif">
+  <title id="title">Dual MCP fan-out and result release</title>
+  <desc id="desc">Both branches share a trace. A terminal SQL decision cancels and settles sibling work before the response.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#466b84" />
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1080" height="810" rx="0" fill="#f4f7fb" stroke="none" />
+  <text x="38" y="38" fill="#385570" font-size="13" font-weight="650">ATLASDATAHUB  /  ENGINEERING ATLAS</text>
+  <text x="1042" y="38" fill="#385570" font-size="13" font-weight="650" text-anchor="end">02  /  SEQUENCE</text>
+  <text x="38" y="83" fill="#16293d" font-size="32" font-weight="680">Dual MCP fan-out and result release</text>
+  <text x="38" y="113" fill="#435971" font-size="16" font-weight="400">Both branches share a trace. A terminal SQL decision cancels and settles sibling work before the response.</text>
+  <rect x="34" y="145" width="192" height="43" rx="12" fill="#24415d" stroke="none" />
+  <text x="130" y="173" fill="#fff" font-size="17" font-weight="650" text-anchor="middle">Assistant</text>
+  <path d="M130 190 V706" fill="none" stroke="#afc0cd" stroke-width="2" stroke-dasharray="6 5" />
+  <rect x="304" y="145" width="192" height="43" rx="12" fill="#24415d" stroke="none" />
+  <text x="400" y="173" fill="#fff" font-size="17" font-weight="650" text-anchor="middle">Coordinator</text>
+  <path d="M400 190 V706" fill="none" stroke="#afc0cd" stroke-width="2" stroke-dasharray="6 5" />
+  <rect x="571" y="145" width="192" height="43" rx="12" fill="#24415d" stroke="none" />
+  <text x="667" y="173" fill="#fff" font-size="17" font-weight="650" text-anchor="middle">Data MCP</text>
+  <path d="M667 190 V706" fill="none" stroke="#afc0cd" stroke-width="2" stroke-dasharray="6 5" />
+  <rect x="842" y="145" width="192" height="43" rx="12" fill="#24415d" stroke="none" />
+  <text x="938" y="173" fill="#fff" font-size="17" font-weight="650" text-anchor="middle">Knowledge MCP</text>
+  <path d="M938 190 V706" fill="none" stroke="#afc0cd" stroke-width="2" stroke-dasharray="6 5" />
+  <path d="M130 237 H400" fill="none" stroke="#466b84" stroke-width="2" marker-end="url(#arrow)" />
+  <text x="265.0" y="229" fill="#223044" font-size="14" font-weight="580" text-anchor="middle">Principal · scope · trace</text>
+  <path d="M400 280 H667" fill="none" stroke="#466b84" stroke-width="2" marker-end="url(#arrow)" />
+  <text x="533.5" y="272" fill="#223044" font-size="14" font-weight="580" text-anchor="middle">Compile SQL and apply RLS</text>
+  <path d="M400 327 H938" fill="none" stroke="#466b84" stroke-width="2" marker-end="url(#arrow)" />
+  <text x="669.0" y="319" fill="#223044" font-size="14" font-weight="580" text-anchor="middle">Search PDF / DOCX / XLSX / MD / TXT</text>
+  <rect x="40" y="351" width="1000" height="40" rx="12" fill="#f6e4e2" stroke="none" />
+  <text x="53" y="377" fill="#8c3734" font-size="16" font-weight="680">Blocked SQL</text>
+  <text x="194" y="377" fill="#223044" font-size="15" font-weight="400">Return no rows, evidence or alerts. Record the decision.</text>
+  <path d="M667 431 H400" fill="none" stroke="#466b84" stroke-width="2" marker-end="url(#arrow)" />
+  <text x="533.5" y="423" fill="#223044" font-size="14" font-weight="580" text-anchor="middle">Terminal decision</text>
+  <path d="M400 475 H938" fill="none" stroke="#466b84" stroke-width="2" marker-end="url(#arrow)" />
+  <text x="669.0" y="467" fill="#223044" font-size="14" font-weight="580" text-anchor="middle">Cancel outstanding siblings and await settlement</text>
+  <path d="M400 519 H130" fill="none" stroke="#466b84" stroke-width="2" marker-end="url(#arrow)" />
+  <text x="265.0" y="511" fill="#223044" font-size="14" font-weight="580" text-anchor="middle">retry_budget = 0</text>
+  <rect x="40" y="541" width="1000" height="40" rx="12" fill="#dcedeb" stroke="none" />
+  <text x="53" y="567" fill="#1d625a" font-size="16" font-weight="680">Allowed SQL</text>
+  <text x="194" y="567" fill="#223044" font-size="15" font-weight="400">Apply row limits and recheck authorization before publication.</text>
+  <path d="M667 618 H400" fill="none" stroke="#466b84" stroke-width="2" marker-end="url(#arrow)" />
+  <text x="533.5" y="610" fill="#223044" font-size="14" font-weight="580" text-anchor="middle">Bounded, filtered rows</text>
+  <path d="M938 660 H400" fill="none" stroke="#466b84" stroke-width="2" marker-end="url(#arrow)" />
+  <text x="669.0" y="652" fill="#223044" font-size="14" font-weight="580" text-anchor="middle">Local evidence · ACL · revision and hash</text>
+  <path d="M400 706 H130" fill="none" stroke="#466b84" stroke-width="2" marker-end="url(#arrow)" />
+  <text x="265.0" y="698" fill="#223044" font-size="14" font-weight="580" text-anchor="middle">Answer · citations · alerts</text>
+  <text x="40" y="750" fill="#223044" font-size="16" font-weight="400">Conflict check: verify governing document → compare revision/hash → compare formula, units and exclusions.</text>
+  <text x="40" y="782" fill="#435971" font-size="15">Knowledge boundary: signed identity · effective domain · classification ceiling · document ACL · version scope.</text>
+</svg>

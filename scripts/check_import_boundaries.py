@@ -9,7 +9,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-SCAN_DIRECTORIES = ("services", "migrations", "scripts", "tests")
+SCAN_DIRECTORIES = ("services", "migrations", "scripts", "tests", "benchmarks")
 
 GLOBAL_FORBIDDEN_PREFIXES = (
     "atlasrag",

@@ -177,6 +177,9 @@ class WorkbenchStack:
         ):
             raise RuntimeError("本地服务已退出，请检查可执行文件及端口。")
 
+    def _new_auth_config(self) -> JwtAuthConfig:
+        return JwtAuthConfig(signing_secret=secrets.token_hex(32))
+
     def __enter__(self) -> Self:
         try:
             if self._owner_pid is not None:
@@ -200,14 +203,13 @@ class WorkbenchStack:
             (home / "dagster.yaml").write_text("telemetry:\n  enabled: false\n")
             self.runtime = WorkbenchRuntime(self.root, hash_salt=secrets.token_hex(32))
             self.stack.callback(self.runtime.warehouse.close)
-            key = secrets.token_hex(32)
-            auth = JwtAuthConfig(signing_secret=key)
+            auth = self._new_auth_config()
             c = self.config
             env = {"HOME": str(base), "LANG": "C.UTF-8", "PATH": os.environ.get("PATH", os.defpath)}
             rag = {
                 "ENABLED": "true",
                 "AUTH_MODE": "HS256_SHARED_SECRET",
-                "HS256_SECRET": key,
+                "HS256_SECRET": auth.signing_secret,
                 "ISSUER": auth.issuer,
                 "AUDIENCE": "atlas-rag-mcp",
                 "DOMAINS_CLAIM": "authorized_domains",

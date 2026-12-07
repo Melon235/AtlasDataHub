@@ -5,23 +5,23 @@ UV_RUN_OFFLINE := UV_OFFLINE=1 $(UV) run --frozen --offline
 ATLAS_ENV_FILE ?= deploy/.env
 COMPOSE_FILE := deploy/docker-compose.yml
 
-.PHONY: workbench setup format format-check lint typecheck architecture-check test verify \
+.PHONY: benchmark test-integration workbench setup format format-check lint typecheck architecture-check test verify \
 	infra-up-core infra-up-rag infra-up-orchestrator infra-up-full infra-down migrate
 
 setup:
 	$(UV) sync
 
 format:
-	$(UV_RUN_OFFLINE) ruff format services migrations scripts tests
+	$(UV_RUN_OFFLINE) ruff format services migrations scripts tests benchmarks
 
 format-check:
-	$(UV_RUN_OFFLINE) ruff format --check services migrations scripts tests
+	$(UV_RUN_OFFLINE) ruff format --check services migrations scripts tests benchmarks
 
 lint:
-	$(UV_RUN_OFFLINE) ruff check services migrations scripts tests
+	$(UV_RUN_OFFLINE) ruff check services migrations scripts tests benchmarks
 
 typecheck:
-	$(UV_RUN_OFFLINE) mypy services migrations scripts tests
+	$(UV_RUN_OFFLINE) mypy services migrations scripts tests benchmarks
 
 architecture-check:
 	$(UV_RUN_OFFLINE) python scripts/check_import_boundaries.py
@@ -57,3 +57,9 @@ migrate:
 
 workbench:
 	$(UV_RUN_OFFLINE) python scripts/run_workbench.py --owner-pid "$$PPID"
+
+benchmark:
+	$(UV_RUN_OFFLINE) python -m benchmarks.run_all
+
+test-integration:
+	$(UV_RUN_OFFLINE) pytest -m integration -v tests/integration

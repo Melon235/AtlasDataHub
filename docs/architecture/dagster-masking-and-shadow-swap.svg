@@ -1,0 +1,65 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 710" role="img" aria-labelledby="title desc" font-family="system-ui, sans-serif">
+  <title id="title">From restricted rows to atomic publication</title>
+  <desc id="desc">The writer owns the quality seal. Readers retain their committed generation throughout the cutover.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#466b84" />
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1080" height="710" rx="0" fill="#f4f7fb" stroke="none" />
+  <text x="38" y="38" fill="#385570" font-size="13" font-weight="650">ATLASDATAHUB  /  ENGINEERING ATLAS</text>
+  <text x="1042" y="38" fill="#385570" font-size="13" font-weight="650" text-anchor="end">03  /  PUBLICATION</text>
+  <text x="38" y="83" fill="#16293d" font-size="32" font-weight="680">From restricted rows to atomic publication</text>
+  <text x="38" y="113" fill="#435971" font-size="16" font-weight="400">The writer owns the quality seal. Readers retain their committed generation throughout the cutover.</text>
+  <rect x="40" y="164" width="298" height="122" rx="12" fill="#ffffff" stroke="#ccd9e1" />
+  <rect x="52" y="179" width="4" height="17" rx="2" fill="#26796f" stroke="none" />
+  <text x="64" y="194" fill="#19324b" font-size="18" font-weight="650">1   Restricted source</text>
+  <text x="56" y="220" fill="#435971" font-size="14" font-weight="400">raw_restricted · private privileges</text>
+  <text x="56" y="241" fill="#435971" font-size="14" font-weight="400">Worker checks identity, ownership</text>
+  <text x="56" y="262" fill="#435971" font-size="14" font-weight="400">and native column types.</text>
+  <rect x="390" y="164" width="298" height="122" rx="12" fill="#ffffff" stroke="#ccd9e1" />
+  <rect x="402" y="179" width="4" height="17" rx="2" fill="#26796f" stroke="none" />
+  <text x="414" y="194" fill="#19324b" font-size="18" font-weight="650">2   Mask on write</text>
+  <text x="406" y="220" fill="#435971" font-size="14" font-weight="400">pgcrypto inside the transaction</text>
+  <text x="406" y="241" fill="#435971" font-size="14" font-weight="400">Create private staging table; revoke</text>
+  <text x="406" y="262" fill="#435971" font-size="14" font-weight="400">PUBLIC and warehouse_ro access.</text>
+  <rect x="740" y="164" width="298" height="122" rx="12" fill="#ffffff" stroke="#ccd9e1" />
+  <rect x="752" y="179" width="4" height="17" rx="2" fill="#26796f" stroke="none" />
+  <text x="764" y="194" fill="#19324b" font-size="18" font-weight="650">3   Blocking quality gate</text>
+  <text x="756" y="220" fill="#435971" font-size="14" font-weight="400">Check freshness, volume and nulls.</text>
+  <text x="756" y="241" fill="#435971" font-size="14" font-weight="400">Expected ↔ actual: EXCEPT ALL</text>
+  <text x="756" y="262" fill="#435971" font-size="14" font-weight="400">in both directions, including duplicates.</text>
+  <path d="M338 224 H387" fill="none" stroke="#466b84" stroke-width="2" marker-end="url(#arrow)" />
+  <path d="M688 224 H737" fill="none" stroke="#466b84" stroke-width="2" marker-end="url(#arrow)" />
+  <rect x="740" y="349" width="298" height="120" rx="12" fill="#ffffff" stroke="#ccd9e1" />
+  <rect x="752" y="364" width="4" height="17" rx="2" fill="#26796f" stroke="none" />
+  <text x="764" y="379" fill="#19324b" font-size="18" font-weight="650">4   Stamp generation</text>
+  <text x="756" y="405" fill="#435971" font-size="14" font-weight="400">Owner writes seal on checked OID.</text>
+  <text x="756" y="426" fill="#435971" font-size="14" font-weight="400">Request carries quality snapshot;</text>
+  <text x="756" y="447" fill="#435971" font-size="14" font-weight="400">the client cannot issue a seal.</text>
+  <path d="M887 287 V346" fill="none" stroke="#466b84" stroke-width="2" marker-end="url(#arrow)" />
+  <rect x="390" y="349" width="298" height="120" rx="12" fill="#ffffff" stroke="#ccd9e1" />
+  <rect x="402" y="364" width="4" height="17" rx="2" fill="#26796f" stroke="none" />
+  <text x="414" y="379" fill="#19324b" font-size="18" font-weight="650">5   Shadow swap</text>
+  <text x="406" y="405" fill="#435971" font-size="14" font-weight="400">Verify seal · exclusive relation lock</text>
+  <text x="406" y="426" fill="#435971" font-size="14" font-weight="400">Move tables and replace privileges</text>
+  <text x="406" y="447" fill="#435971" font-size="14" font-weight="400">inside one warehouse transaction.</text>
+  <path d="M740 410 H691" fill="none" stroke="#466b84" stroke-width="2" marker-end="url(#arrow)" />
+  <rect x="40" y="349" width="298" height="120" rx="12" fill="#ffffff" stroke="#ccd9e1" />
+  <rect x="52" y="364" width="4" height="17" rx="2" fill="#26796f" stroke="none" />
+  <text x="64" y="379" fill="#19324b" font-size="18" font-weight="650">6   Publish epoch</text>
+  <text x="56" y="405" fill="#435971" font-size="14" font-weight="400">Serializable control-plane commit</text>
+  <text x="56" y="426" fill="#435971" font-size="14" font-weight="400">Binding + quality + audit + epoch</text>
+  <text x="56" y="447" fill="#435971" font-size="14" font-weight="400">Readers revalidate before release.</text>
+  <path d="M390 410 H341" fill="none" stroke="#466b84" stroke-width="2" marker-end="url(#arrow)" />
+  <rect x="40" y="538" width="468" height="117" rx="12" fill="#f9e8e5" stroke="#e4c2bd" />
+  <text x="58" y="571" fill="#893e37" font-size="19" font-weight="650">Gate refused · HTTP 422</text>
+  <text x="58" y="604" fill="#223044" font-size="15" font-weight="400">No seal. Previous table and epoch stay available.</text>
+  <rect x="531" y="538" width="507" height="117" rx="12" fill="#e0efeb" stroke="#bcd6cf" />
+  <text x="549" y="571" fill="#245d52" font-size="19" font-weight="650">Commit failure · compensate</text>
+  <text x="549" y="604" fill="#223044" font-size="15" font-weight="400">Use the receipt and relation IDs to restore the old table.</text>
+  <text x="549" y="629" fill="#223044" font-size="15" font-weight="400">Uncertain commits require authoritative recovery.</text>
+  <path d="M186 470 V495 H786 V535" fill="none" stroke="#466b84" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arrow)" />
+  <path d="M1039 224 H1057 V515 H265 V535" fill="none" stroke="#995248" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arrow)"/>
+</svg>

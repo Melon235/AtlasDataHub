@@ -1,0 +1,72 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 710" role="img" aria-labelledby="title desc" font-family="system-ui, sans-serif">
+  <title id="title">Two repositories, one governed request</title>
+  <desc id="desc">Identity and policy travel with the request. Documents cross the repository boundary through local protocols.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#466b84" />
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1080" height="710" rx="0" fill="#f4f7fb" stroke="none" />
+  <text x="38" y="38" fill="#385570" font-size="13" font-weight="650">ATLASDATAHUB  /  ENGINEERING ATLAS</text>
+  <text x="1042" y="38" fill="#385570" font-size="13" font-weight="650" text-anchor="end">01  /  SYSTEM</text>
+  <text x="38" y="83" fill="#16293d" font-size="32" font-weight="680">Two repositories, one governed request</text>
+  <text x="38" y="113" fill="#435971" font-size="16" font-weight="400">Identity and policy travel with the request. Documents cross the repository boundary through local protocols.</text>
+  <rect x="30" y="143" width="674" height="379" rx="12" fill="#e6eef6" stroke="#c9d6e0" />
+  <rect x="724" y="143" width="326" height="379" rx="12" fill="#e2f1ec" stroke="#c4dbd1" />
+  <text x="46" y="171" fill="#223044" font-size="20" font-weight="680">AtlasDataHub</text>
+  <text x="740" y="171" fill="#223044" font-size="20" font-weight="680">AtlasRAG</text>
+  <rect x="48" y="190" width="270" height="102" rx="12" fill="#ffffff" stroke="#ccd9e1" />
+  <rect x="60" y="205" width="4" height="17" rx="2" fill="#26796f" stroke="none" />
+  <text x="72" y="220" fill="#19324b" font-size="18" font-weight="650">Identity &amp; portals</text>
+  <text x="64" y="246" fill="#435971" font-size="14" font-weight="400">/login → /workspace or /console</text>
+  <text x="64" y="267" fill="#435971" font-size="14" font-weight="400">Short sessions · account revocation</text>
+  <rect x="386" y="190" width="298" height="102" rx="12" fill="#ffffff" stroke="#ccd9e1" />
+  <rect x="398" y="205" width="4" height="17" rx="2" fill="#26796f" stroke="none" />
+  <text x="410" y="220" fill="#19324b" font-size="18" font-weight="650">Control plane</text>
+  <text x="402" y="246" fill="#435971" font-size="14" font-weight="400">FastAPI · governed catalog · audit</text>
+  <text x="402" y="267" fill="#435971" font-size="14" font-weight="400">LangGraph planner and release fence</text>
+  <path d="M318 239 H384" fill="none" stroke="#466b84" stroke-width="2" marker-end="url(#arrow)" />
+  <rect x="48" y="329" width="270" height="103" rx="12" fill="#ffffff" stroke="#ccd9e1" />
+  <rect x="60" y="344" width="4" height="17" rx="2" fill="#26796f" stroke="none" />
+  <text x="72" y="359" fill="#19324b" font-size="18" font-weight="650">Dagster orchestration</text>
+  <text x="64" y="385" fill="#435971" font-size="14" font-weight="400">Restricted source → sealed staging</text>
+  <text x="64" y="406" fill="#435971" font-size="14" font-weight="400">Quality checks · atomic publication</text>
+  <rect x="386" y="329" width="298" height="103" rx="12" fill="#ffffff" stroke="#ccd9e1" />
+  <rect x="398" y="344" width="4" height="17" rx="2" fill="#26796f" stroke="none" />
+  <text x="410" y="359" fill="#19324b" font-size="18" font-weight="650">Data MCP</text>
+  <text x="402" y="385" fill="#435971" font-size="14" font-weight="400">Read-only SQL · RLS · epoch fences</text>
+  <text x="402" y="406" fill="#435971" font-size="14" font-weight="400">Scoped cache and single-flight</text>
+  <path d="M531 293 V326" fill="none" stroke="#466b84" stroke-width="2" marker-end="url(#arrow)" />
+  <rect x="743" y="190" width="288" height="102" rx="12" fill="#ffffff" stroke="#ccd9e1" />
+  <rect x="755" y="205" width="4" height="17" rx="2" fill="#26796f" stroke="none" />
+  <text x="767" y="220" fill="#19324b" font-size="18" font-weight="650">Knowledge MCP</text>
+  <text x="759" y="246" fill="#435971" font-size="14" font-weight="400">search_domain_docs · local evidence</text>
+  <text x="759" y="267" fill="#435971" font-size="14" font-weight="400">Domain, role, clearance and version</text>
+  <path d="M685 240 H741" fill="none" stroke="#466b84" stroke-width="2" marker-end="url(#arrow)" />
+  <rect x="743" y="329" width="288" height="103" rx="12" fill="#ffffff" stroke="#ccd9e1" />
+  <rect x="755" y="344" width="4" height="17" rx="2" fill="#26796f" stroke="none" />
+  <text x="767" y="359" fill="#19324b" font-size="18" font-weight="650">Shared knowledge directory</text>
+  <text x="759" y="385" fill="#435971" font-size="14" font-weight="400">PDF · DOCX · XLSX · MD · TXT</text>
+  <text x="759" y="406" fill="#435971" font-size="14" font-weight="400">Controlled ingest → sync CLI</text>
+  <path d="M887 328 V295" fill="none" stroke="#466b84" stroke-width="2" marker-end="url(#arrow)" />
+  <text x="48" y="482" fill="#223044" font-size="15" font-weight="400">Solid arrows show protocol calls and data movement.</text>
+  <text x="740" y="466" fill="#223044" font-size="14" font-weight="400">Streamable HTTP · audience-bound JWT</text>
+  <text x="740" y="490" fill="#223044" font-size="14" font-weight="400">Local session TTL ≤ 300 seconds</text>
+  <text x="38" y="559" fill="#223044" font-size="19" font-weight="650">Infrastructure by service boundary</text>
+  <rect x="38" y="574" width="339" height="98" rx="12" fill="#ffffff" stroke="#ccd9e1" />
+  <rect x="50" y="589" width="4" height="17" rx="2" fill="#26796f" stroke="none" />
+  <text x="62" y="604" fill="#19324b" font-size="18" font-weight="650">PostgreSQL 17.8</text>
+  <text x="54" y="630" fill="#435971" font-size="14" font-weight="400">Four databases · separate roles</text>
+  <text x="54" y="651" fill="#435971" font-size="14" font-weight="400">Warehouse grants only published tables</text>
+  <rect x="391" y="574" width="308" height="98" rx="12" fill="#ffffff" stroke="#ccd9e1" />
+  <rect x="403" y="589" width="4" height="17" rx="2" fill="#26796f" stroke="none" />
+  <text x="415" y="604" fill="#19324b" font-size="18" font-weight="650">Redis 8.2.10</text>
+  <text x="407" y="630" fill="#435971" font-size="14" font-weight="400">Scoped keyspace · TTL</text>
+  <text x="407" y="651" fill="#435971" font-size="14" font-weight="400">Optional cache backend boundary</text>
+  <rect x="713" y="574" width="329" height="98" rx="12" fill="#ffffff" stroke="#ccd9e1" />
+  <rect x="725" y="589" width="4" height="17" rx="2" fill="#26796f" stroke="none" />
+  <text x="737" y="604" fill="#19324b" font-size="18" font-weight="650">Milvus v2.6.20</text>
+  <text x="729" y="630" fill="#435971" font-size="14" font-weight="400">Retrieval infrastructure</text>
+  <text x="729" y="651" fill="#435971" font-size="14" font-weight="400">Owned by the knowledge service</text>
+</svg>

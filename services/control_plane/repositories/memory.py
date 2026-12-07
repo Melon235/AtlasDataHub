@@ -54,6 +54,21 @@ class _State:
     idempotency: dict[str, IdempotencyRecord] = field(default_factory=dict)
     audits: dict[str, AuditTraceRecord] = field(default_factory=dict)
 
+    def fork(self) -> "_State":
+        # Each transaction owns its dictionaries. Catalog and audit values are
+        # frozen contracts containing only scalars and tuples of frozen values.
+        # Idempotency responses also contain JSON dictionaries and lists.
+        return _State(
+            domains=self.domains.copy(),
+            assets=self.assets.copy(),
+            bindings=self.bindings.copy(),
+            metrics=self.metrics.copy(),
+            policies=self.policies.copy(),
+            snapshots=self.snapshots.copy(),
+            idempotency=deepcopy(self.idempotency),
+            audits=self.audits.copy(),
+        )
+
 
 class InMemoryControlPlaneStore:
     def __init__(self) -> None:
@@ -83,7 +98,7 @@ class _Session:
 
     @contextmanager
     def savepoint(self) -> Iterator[None]:
-        before = deepcopy(self.state)
+        before = self.state.fork()
         try:
             yield
         except BaseException:
@@ -493,7 +508,7 @@ class InMemoryControlPlaneUnitOfWork(ControlPlaneUnitOfWork):
             raise TransactionRequiredError("Unit of work already entered")
         with self._store._lock:
             self._base = self._store._published
-        self._bind(_Session(deepcopy(self._base)))
+        self._bind(_Session(self._base.fork()))
         return self
 
     def set_read_only(self) -> None:
@@ -508,7 +523,7 @@ class InMemoryControlPlaneUnitOfWork(ControlPlaneUnitOfWork):
                 if self._read_only:
                     raise PersistenceError("Cannot publish changes in a read-only snapshot")
                 # Build privately. Readers of the commit witness only wait for the pointer swap.
-                ready = deepcopy(state)
+                ready = state.fork()
                 with self._store._lock:
                     if self._store._published is not self._base:
                         raise ConcurrentWriteConflictError(

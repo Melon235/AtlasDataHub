@@ -29,6 +29,7 @@ services:
       retries: 20
     networks:
       - atlas_internal
+      - dagster_management
 
   redis:
     image: redis:8.2.10-alpine
@@ -219,19 +220,34 @@ services:
       - atlas_internal
 
   dagster-webserver:
-    image: python:3.11-slim
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.dagster
     profiles: ["orchestrator", "full"]
     restart: unless-stopped
     mem_limit: 1g
     working_dir: /workspace
-    command: ["sh", "-c", "echo 'Dagster webserver Stage 0B skeleton placeholder' && sleep infinity"]
+    command: ["dagster-webserver", "-m", "services.orchestrator.definitions", "-h", "0.0.0.0", "-p", "3000"]
     environment:
-      DAGSTER_POSTGRES_DSN: "postgresql://${POSTGRES_USER:-atlas_admin}:${POSTGRES_PASSWORD}@postgres:5432/dagster"
-      WAREHOUSE_POSTGRES_DSN: "postgresql://${POSTGRES_USER:-atlas_admin}:${POSTGRES_PASSWORD}@postgres:5432/warehouse"
+      DAGSTER_POSTGRES_DSN: "${DAGSTER_POSTGRES_DSN:-}"
+      DAGSTER_HOME: /var/lib/dagster
+      DAGSTER_REQUIRE_POSTGRES: "1"
+      CONTROL_PLANE_POSTGRES_DSN: "${DAGSTER_CONTROL_PLANE_DSN:-}"
+      SHARED_KNOWLEDGE_ROOT: /var/lib/atlas/shared_knowledge
+      ATLASRAG_SYNC_EXECUTABLE: "${ATLASRAG_SYNC_EXECUTABLE:-/opt/atlas-tools/bin/atlasrag}"
+      WAREHOUSE_MASKING_KEY: "${WAREHOUSE_MASKING_KEY:-}"
+      WAREHOUSE_WRITER_POSTGRES_DSN: "${WAREHOUSE_WRITER_POSTGRES_DSN:-}"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3000/server_info', timeout=3).close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
     ports:
-      - "${ATLAS_BIND_HOST:-127.0.0.1}:${DAGSTER_PORT:-3000}:3000"
+      - "127.0.0.1:${DAGSTER_PORT:-3000}:3000"
     volumes:
-      - ..:/workspace:ro
+      - dagster_home:/var/lib/dagster
+      - ./dagster.yaml:/var/lib/dagster/dagster.yaml:ro
+      - ${ATLAS_TOOLS_HOST_DIR:-./operator-tools}:/opt/atlas-tools:ro
       - shared_knowledge:/var/lib/atlas/shared_knowledge
     depends_on:
       postgres:
@@ -239,20 +255,30 @@ services:
       redis:
         condition: service_healthy
     networks:
-      - atlas_internal
+      - dagster_management
 
   dagster-daemon:
-    image: python:3.11-slim
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.dagster
     profiles: ["orchestrator", "full"]
     restart: unless-stopped
     mem_limit: 1g
     working_dir: /workspace
-    command: ["sh", "-c", "echo 'Dagster daemon Stage 0B skeleton placeholder' && sleep infinity"]
+    command: ["dagster-daemon", "run", "-m", "services.orchestrator.definitions"]
     environment:
-      DAGSTER_POSTGRES_DSN: "postgresql://${POSTGRES_USER:-atlas_admin}:${POSTGRES_PASSWORD}@postgres:5432/dagster"
-      WAREHOUSE_POSTGRES_DSN: "postgresql://${POSTGRES_USER:-atlas_admin}:${POSTGRES_PASSWORD}@postgres:5432/warehouse"
+      DAGSTER_POSTGRES_DSN: "${DAGSTER_POSTGRES_DSN:-}"
+      DAGSTER_HOME: /var/lib/dagster
+      DAGSTER_REQUIRE_POSTGRES: "1"
+      CONTROL_PLANE_POSTGRES_DSN: "${DAGSTER_CONTROL_PLANE_DSN:-}"
+      SHARED_KNOWLEDGE_ROOT: /var/lib/atlas/shared_knowledge
+      ATLASRAG_SYNC_EXECUTABLE: "${ATLASRAG_SYNC_EXECUTABLE:-/opt/atlas-tools/bin/atlasrag}"
+      WAREHOUSE_MASKING_KEY: "${WAREHOUSE_MASKING_KEY:-}"
+      WAREHOUSE_WRITER_POSTGRES_DSN: "${WAREHOUSE_WRITER_POSTGRES_DSN:-}"
     volumes:
-      - ..:/workspace:ro
+      - dagster_home:/var/lib/dagster
+      - ./dagster.yaml:/var/lib/dagster/dagster.yaml:ro
+      - ${ATLAS_TOOLS_HOST_DIR:-./operator-tools}:/opt/atlas-tools:ro
       - shared_knowledge:/var/lib/atlas/shared_knowledge
     depends_on:
       postgres:
@@ -260,9 +286,11 @@ services:
       redis:
         condition: service_healthy
     networks:
-      - atlas_internal
+      - dagster_management
 
 networks:
+  dagster_management:
+    driver: bridge
   atlas_internal:
     driver: bridge
 
@@ -272,3 +300,4 @@ volumes:
   minio_data:
   milvus_data:
   shared_knowledge:
+  dagster_home:

@@ -52,10 +52,16 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 -- 4. Configure warehouse database extensions, raw/derived schema split, and read-only grants
 \connect warehouse
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
+-- Protect bound writer key material in regular and error statement logs.
+ALTER DATABASE warehouse SET log_parameter_max_length = 0;
+ALTER DATABASE warehouse SET log_parameter_max_length_on_error = 0;
 
 -- raw_restricted holds unmasked landing data; warehouse_ro has ZERO access here (SEC-09)
 CREATE SCHEMA IF NOT EXISTS raw_restricted;
 REVOKE ALL ON SCHEMA raw_restricted FROM PUBLIC, warehouse_ro;
+
+CREATE SCHEMA IF NOT EXISTS staging_derived;
+REVOKE ALL ON SCHEMA staging_derived FROM PUBLIC, warehouse_ro;
 
 -- derived holds pgcrypto-masked materialized analytical tables exposed to PolicyCompiler
 CREATE SCHEMA IF NOT EXISTS derived;

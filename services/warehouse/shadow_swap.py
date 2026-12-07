@@ -113,6 +113,14 @@ class InMemoryWarehouseShadowSwapper:
         table_parts(name, "staging_derived")
         self._put(name, columns, rows, quality_seal)
 
+    @contextmanager
+    def inspect_staging(self, name: str) -> Iterator[TableData]:
+        table_parts(name, "staging_derived")
+        with self._writer, self._state:
+            if name not in self._tables:
+                raise ShadowSwapError("STAGING_TABLE_MISSING")
+            yield self._tables[name][1]
+
     def put_live_table(
         self, name: str, columns: Sequence[str], rows: Sequence[Sequence[Any]]
     ) -> None:
@@ -317,6 +325,28 @@ def _private_acl(c: _Cursor, table: str) -> None:
     c.execute(sql.SQL("REVOKE ALL ON TABLE {} FROM PUBLIC, warehouse_ro").format(_ident(table)))
 
 
+def _private_stage_comment(c: _Cursor, oid: int) -> str | None:
+    # All explicit third-party grants survive SET SCHEMA, including column SELECT.
+    c.execute(
+        sql.SQL("""SELECT pg_catalog.obj_description(c.oid, 'pg_class')
+                        FROM pg_catalog.pg_class c
+                        WHERE c.oid = %s::oid AND c.relowner = current_user::regrole
+                        AND NOT EXISTS (
+                            SELECT 1 FROM pg_catalog.aclexplode(c.relacl) acl
+                            WHERE acl.grantee <> c.relowner
+                            UNION ALL
+                            SELECT 1 FROM pg_catalog.pg_attribute a,
+                                LATERAL pg_catalog.aclexplode(a.attacl) acl
+                            WHERE a.attrelid = c.oid AND acl.grantee <> c.relowner
+                        )"""),
+        (oid,),
+    )
+    row = c.fetchone()
+    if row is None or len(row) != 1 or (row[0] is not None and not isinstance(row[0], str)):
+        raise QualityGateFailedError("MASKING_NOT_VERIFIED")
+    return row[0]
+
+
 class _PgReceipt(ShadowSwapReceipt):
     # Session-local recovery witness; never part of the public or persisted result.
     _oids: tuple[int, int | None] = PrivateAttr()
@@ -347,25 +377,8 @@ class _PgOperations:
             new_oid = _relation(c, staging_table)
             if new_oid is None:
                 raise ShadowSwapError("STAGING_TABLE_MISSING")
-            if quality_seal is not None:
-                c.execute(
-                    sql.SQL("""SELECT pg_catalog.obj_description(c.oid, 'pg_class')
-                        FROM pg_catalog.pg_class c
-                        WHERE c.oid = %s::oid AND c.relowner = current_user::regrole
-                        AND NOT EXISTS (
-                            SELECT 1 FROM pg_catalog.aclexplode(c.relacl) acl
-                            WHERE acl.grantee <> c.relowner AND acl.privilege_type IN
-                                ('INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'TRIGGER')
-                            UNION ALL
-                            SELECT 1 FROM pg_catalog.pg_attribute a,
-                                LATERAL pg_catalog.aclexplode(a.attacl) acl
-                            WHERE a.attrelid = c.oid AND acl.grantee <> c.relowner
-                                AND acl.privilege_type IN ('INSERT', 'UPDATE')
-                        )"""),
-                    (new_oid,),
-                )
-                if c.fetchone() != (quality_seal,):
-                    raise QualityGateFailedError("MASKING_NOT_VERIFIED")
+            if quality_seal is not None and _private_stage_comment(c, new_oid) != quality_seal:
+                raise QualityGateFailedError("MASKING_NOT_VERIFIED")
             c.execute(
                 sql.SQL("SELECT EXISTS (SELECT 1 FROM ONLY {})").format(_ident(staging_table))
             )

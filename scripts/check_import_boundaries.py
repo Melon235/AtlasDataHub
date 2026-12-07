@@ -209,6 +209,28 @@ def scan_python_file(path: Path, root: Path) -> list[BoundaryViolation]:
     for node in ast.walk(tree):
         if not isinstance(node, (ast.Import, ast.ImportFrom)):
             continue
+        if rel_path == "services/orchestrator/masking.py":
+            modules = (
+                [alias.name for alias in node.names]
+                if isinstance(node, ast.Import)
+                else [node.module or ""]
+            )
+            allowed_masking = {
+                "collections.abc",
+                "datetime",
+                "decimal",
+                "hashlib",
+                "hmac",
+                "re",
+                "services.control_plane.schemas.contracts",
+                "services.control_plane.services.shadow_swap_service",
+            }
+            if (isinstance(node, ast.ImportFrom) and node.level) or any(
+                m not in allowed_masking for m in modules
+            ):
+                violations.append(
+                    BoundaryViolation(rel_path, node.lineno, "masking must remain pure")
+                )
         if assistant_pure:
             modules = (
                 [a.name for a in node.names]

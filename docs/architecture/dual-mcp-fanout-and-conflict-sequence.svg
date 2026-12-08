@@ -47,7 +47,7 @@
   <path d="M938 660 H400" fill="none" stroke="#466b84" stroke-width="2" marker-end="url(#arrow)" />
   <text x="669.0" y="652" fill="#223044" font-size="14" font-weight="580" text-anchor="middle">Local evidence · ACL · revision and hash</text>
   <path d="M400 706 H130" fill="none" stroke="#466b84" stroke-width="2" marker-end="url(#arrow)" />
-  <text x="265.0" y="698" fill="#223044" font-size="14" font-weight="580" text-anchor="middle">Answer · citations · alerts</text>
+  <text x="265.0" y="698" fill="#223044" font-size="14" font-weight="580" text-anchor="middle">Rows · metric · local evidence</text>
   <text x="40" y="750" fill="#223044" font-size="16" font-weight="400">Conflict check: verify governing document → compare revision/hash → compare formula, units and exclusions.</text>
   <text x="40" y="782" fill="#435971" font-size="15">Knowledge boundary: signed identity · effective domain · classification ceiling · document ACL · version scope.</text>
 </svg>

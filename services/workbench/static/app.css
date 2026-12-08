@@ -84,3 +84,6 @@ pre,.mono {font-family:ui-monospace,SFMono-Regular,Consolas,monospace}pre {white
 .vertex.selected rect {stroke:#22669c;stroke-width:2.5}
 #nodeInfo>button:first-child {float:right;font-size:.78rem}
 .railfoot a {padding:6px 0;text-decoration:none}
+
+.ranking-scores { font-family: ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+.boundary-notice { border-inline-start: 3px solid #986100; padding-inline-start: .65rem; }

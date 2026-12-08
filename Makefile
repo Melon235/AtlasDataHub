@@ -63,3 +63,8 @@ benchmark:
 
 test-integration:
 	$(UV_RUN_OFFLINE) pytest -m integration -v tests/integration
+
+.PHONY: export-corpus
+export-corpus:
+	@test -n "$(OUTPUT_DIR)" || { echo "Specify OUTPUT_DIR"; exit 2; }
+	$(UV_RUN_OFFLINE) python -m scripts.export_enterprise_corpus --output-dir "$(OUTPUT_DIR)"

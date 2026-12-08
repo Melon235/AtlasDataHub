@@ -83,6 +83,7 @@ def workbench_router(
     require: Callable[[str | None], Principal],
     accounts: AccountDirectory,
     factory: UowFactory,
+    runtime_metadata: dict[str, object] | None = None,
 ) -> APIRouter:
     router = APIRouter()
 
@@ -115,6 +116,7 @@ def workbench_router(
             and set(p.acl).intersection((principal.principal_id, *principal.roles))
         ]
         return {
+            **(runtime_metadata or {}),
             "service": "AtlasDataHub",
             "version": "0.1.0",
             "adr003_local_only": True,

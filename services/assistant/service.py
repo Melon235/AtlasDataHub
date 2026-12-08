@@ -1,6 +1,7 @@
 """Runtime composition of the pure graph, control-plane audit and scoped MCP clients."""
 
 import asyncio
+import re
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from hashlib import sha256
@@ -10,8 +11,12 @@ from uuid import uuid4
 from langsmith import tracing_context
 
 from services.assistant.graph import build_assistant_graph
-from services.assistant.llm_adapter import IntranetSynthesisError
-from services.assistant.planner import CatalogRoutingEntry, candidate_table
+from services.assistant.llm_adapter import (
+    IntranetSynthesisError,
+    OpenAiCompatibleQueryPlanner,
+    OpenAiCompatibleSynthesizer,
+)
+from services.assistant.planner import CatalogRoutingEntry, candidate_table, route_intent
 from services.assistant.state import (
     AssistantExecutionOutput,
     AssistantGraphState,
@@ -20,7 +25,11 @@ from services.assistant.state import (
     AssistantQueryResponse,
     AssistantSqlPanel,
 )
-from services.assistant.synthesizer import AnswerSynthesizer, DeterministicLocalSynthesizer
+from services.assistant.synthesizer import (
+    AnswerSynthesizer,
+    DeterministicLocalSynthesizer,
+    SynthesizedAnswer,
+)
 from services.control_plane.repositories.errors import (
     ConcurrentWriteConflictError,
     EntityConflictError,
@@ -48,6 +57,7 @@ from services.control_plane.services.governance_service import (
 from services.data_mcp.policy_compiler import (
     PolicyCompilationContext,
     asset_policies,
+    denied_asset_columns,
     metric_expression_permitted,
 )
 from services.mcp_clients.data_mcp_client import DataMcpClient
@@ -74,10 +84,16 @@ class _QueryTools:
         principal: Principal,
         req: AssistantQueryRequest,
         trace: str,
+        planner: OpenAiCompatibleQueryPlanner | None = None,
     ) -> None:
         self.fan, self.data, self.factory = coordinator, data, factory
         self.p, self.req, self.trace = principal, req, trace
         self.observed_block: Literal["TERMINAL_BLOCK", "SECURITY_BLOCKED"] | None = None
+        self.planner = planner
+        self.model_catalog: list[dict[str, Any]] = []
+        self.entries: tuple[CatalogRoutingEntry, ...] = ()
+        self.model_assets: dict[str, str] = {}
+        self.metric_expressions: dict[tuple[str, str], str] = {}
         self.preparation_error: str | None = None
         self.target_table: str | None = None
         self.repair_binding: AssetBindingSpec | None = None
@@ -102,6 +118,14 @@ class _QueryTools:
             assets = {a.asset_id: a for a in u.data_assets.list_by_scope(active, p.clearance)}
             metrics = u.semantic_metrics.list_by_scope(active, p.clearance)
             names = {m.target_derived_table for m in metrics}
+            if self.planner and not self.req.sql_override:
+                names.update(
+                    b.derived_warehouse_table
+                    for b in u.asset_bindings.list_by_domains(active)
+                    if b.asset_id in assets
+                    and b.derived_warehouse_table
+                    and b.derived_warehouse_table.startswith("derived.")
+                )
             table = candidate_table(self.req.sql_override)
             if table:
                 names.add(table)
@@ -150,6 +174,7 @@ class _QueryTools:
             for m in metrics:
                 owner = authorized_binding(m.target_derived_table)
                 if owner and owner.domain_id == m.domain_id and metric_expression_permitted(m, ctx):
+                    self.metric_expressions[m.domain_id, m.metric_code] = m.sql_expression
                     entries.append(
                         CatalogRoutingEntry(
                             m.domain_id,
@@ -160,7 +185,117 @@ class _QueryTools:
                             m.governing_document_id,
                         )
                     )
-            return tuple(entries)
+            self.entries = tuple(entries)
+            if self.planner and not self.req.sql_override:
+                for name in sorted(names):
+                    if not re.fullmatch(r"derived\.[a-z_][a-z0-9_]*", name):
+                        continue
+                    owner = authorized_binding(name)
+                    if owner is None:
+                        continue
+                    asset = assets[owner.asset_id]
+                    denied = denied_asset_columns(p, asset, asset_policies(ctx, asset))
+                    columns = [
+                        c.column_name
+                        for c in asset.schema_columns
+                        if collision_key(c.column_name) not in denied
+                        and c.column_name not in denied
+                    ]
+                    if columns:
+                        self.model_assets[name] = owner.asset_id
+                        self.model_catalog.append(
+                            {
+                                "table": name,
+                                "domain": asset.domain_id,
+                                "columns": columns,
+                                "metrics": [
+                                    {"metric_code": e.code, "name": e.title}
+                                    for e in entries
+                                    if e.table == name
+                                ],
+                            }
+                        )
+            return self.entries
+
+    async def check_epochs(self) -> None:
+        def current() -> bool:
+            if not self.epochs:
+                return False
+            with self.factory() as u:
+                u.set_read_only()
+                domains = tuple(self.epochs)
+                return u.domains.get_domain_epochs(domains) == self.epochs and all(
+                    u.domains.get_by_id(d).is_active for d in domains
+                )
+
+        if not await asyncio.to_thread(current):
+            raise AuthorizationDeniedError
+
+    async def model_plan(self, plan: AssistantPlan) -> AssistantPlan:
+        if not self.planner or self.req.sql_override or self.req.metric_code:
+            return plan
+        if plan.metric_code and not re.search(
+            r"对比|比较|分组|按.+统计|跨表|同比|环比|compare|group by|join", self.req.question, re.I
+        ):
+            return plan
+        catalog = [r for r in self.model_catalog if r["domain"] in plan.domains]
+        if not catalog:
+            return plan
+        await self.check_epochs()
+        try:
+            suggestion = await self.planner.plan(self.req.question, catalog)
+        except IntranetSynthesisError:
+            await self.check_epochs()
+            narrowed = self.req.model_copy(update={"requested_domains": plan.domains})
+            return route_intent(self.p, narrowed, self.entries)
+        await self.check_epochs()
+        sql = suggestion.candidate_sql
+        table = candidate_table(sql)
+        if table and "." not in table:
+            table = "derived." + table
+        asset = (
+            self.model_assets.get(table)
+            if table and any(r["table"] == table for r in catalog)
+            else None
+        )
+        self.target_table = table if asset else None
+        changes: dict[str, Any] = {
+            "llm_planner_used": True,
+            "sql": sql,
+            "rag_query": suggestion.rag_query,
+            "metric_code": None,
+            "metric_domain_id": None,
+            "governing_document_id": None,
+            "asset_id": asset,
+            "lineage_asset_id": self.req.include_lineage_asset_id,
+        }
+        if suggestion.metric_code is not None:
+            matches = [
+                e
+                for e in self.entries
+                if e.domain in plan.domains and e.code == suggestion.metric_code
+            ]
+            if len(matches) != 1 and not sql:
+                return plan
+            if len(matches) == 1:
+                entry = matches[0]
+                expr = self.metric_expressions[entry.domain, entry.code]
+                # Only attribute a custom query to a metric when its registered
+                # computation is known. Other candidates still enter the compiler.
+                if sql is None or sql.strip().removesuffix(";").rstrip() in {
+                    f"SELECT {expr} FROM {entry.table}",
+                    f"SELECT {expr} AS value FROM {entry.table}",
+                }:
+                    changes.update(
+                        metric_code=entry.code,
+                        metric_domain_id=entry.domain,
+                        asset_id=entry.asset_id,
+                        governing_document_id=entry.document_id,
+                    )
+                    self.target_table = entry.table
+        if not changes["lineage_asset_id"] and "血缘" in self.req.question:
+            changes["lineage_asset_id"] = changes["asset_id"]
+        return plan.model_copy(update=changes)
 
     async def prepare(self, plan: AssistantPlan) -> AssistantPlan:
         def catalog() -> str | None:
@@ -181,6 +316,8 @@ class _QueryTools:
 
         asset = await asyncio.to_thread(catalog)
         self.p = self.p.model_copy(update={"authorized_domains": plan.domains})
+        plan = await self.model_plan(plan)
+        asset = plan.asset_id if plan.llm_planner_used else asset
         sql = plan.sql
         if not sql and plan.metric_code and plan.metric_domain_id:
             # The data service authorizes the metric expression, including its referenced columns.
@@ -301,26 +438,21 @@ class _QueryTools:
 
 
 class _GuardedIntranetSynthesizer:
-    mode: Literal["intranet"] = "intranet"
-
     def __init__(self, port: _QueryTools, delegate: AnswerSynthesizer) -> None:
         self.port, self.delegate = port, delegate
 
-    async def synthesize(self, output: AssistantExecutionOutput) -> str:
-        def authorized() -> bool:
-            epochs = self.port.epochs
-            if not epochs:
-                return False
-            with self.port.factory() as u:
-                u.set_read_only()
-                domains = tuple(epochs)
-                return u.domains.get_domain_epochs(domains) == epochs and all(
-                    u.domains.get_by_id(d).is_active for d in domains
-                )
+    @property
+    def mode(self) -> Literal["local", "intranet", "api"]:
+        return self.delegate.mode
 
-        if not await asyncio.to_thread(authorized):
-            raise AuthorizationDeniedError
-        return await self.delegate.synthesize(output)
+    async def synthesize(self, output: AssistantExecutionOutput) -> str | SynthesizedAnswer:
+        await self.port.check_epochs()
+        try:
+            if isinstance(self.delegate, OpenAiCompatibleSynthesizer):
+                return await self.delegate.synthesize(output, question=self.port.req.question)
+            return await self.delegate.synthesize(output)
+        finally:
+            await self.port.check_epochs()
 
 
 class AssistantOrchestrationService:
@@ -330,8 +462,10 @@ class AssistantOrchestrationService:
         data_client: DataMcpClient,
         uow_factory: Factory,
         synthesizer: AnswerSynthesizer | None = None,
+        planner: OpenAiCompatibleQueryPlanner | None = None,
     ) -> None:
         self.coordinator, self.data, self.factory = coordinator, data_client, uow_factory
+        self.planner = planner
         self.synthesizer = synthesizer or DeterministicLocalSynthesizer()
 
     async def query(
@@ -342,7 +476,13 @@ class AssistantOrchestrationService:
             update={"clearance": principal.clearance.cap_at(request.requested_max_clearance)}
         )
         port = _QueryTools(
-            self.coordinator, self.data, self.factory, p, request, trace.correlation_id
+            self.coordinator,
+            self.data,
+            self.factory,
+            p,
+            request,
+            trace.correlation_id,
+            self.planner,
         )
         state: AssistantGraphState = {
             "principal": p.model_dump(mode="json"),
@@ -356,13 +496,13 @@ class AssistantOrchestrationService:
             with tracing_context(enabled=False):
                 synthesizer = (
                     _GuardedIntranetSynthesizer(port, self.synthesizer)
-                    if self.synthesizer.mode == "intranet"
+                    if self.synthesizer.mode in ("intranet", "api")
                     else self.synthesizer
                 )
                 catalog = await asyncio.to_thread(port.routing_catalog)
-                async for frame in build_assistant_graph(port, synthesizer, catalog).astream(
-                    state, stream_mode="values"
-                ):
+                async for frame in build_assistant_graph(
+                    port, synthesizer, catalog, model_planning=self.planner is not None
+                ).astream(state, stream_mode="values"):
                     latest = frame
             response = AssistantQueryResponse.model_validate(latest["response"])
 
@@ -402,6 +542,11 @@ class AssistantOrchestrationService:
                 trace_id=trace.correlation_id,
                 mcp_session_id=trace.mcp_session_id,
                 status="SECURITY_BLOCKED" if blocked else "DENIED" if denied else "DEGRADED",
+                boundary_notice="LLM_SYNTHESIS_UNAVAILABLE"
+                if isinstance(exc, IntranetSynthesisError) and self.synthesizer.mode == "api"
+                else None,
+                llm_planner_used=not (blocked or denied)
+                and bool(latest.get("plan", {}).get("llm_planner_used")),
                 graph_trace=(
                     *latest.get("graph_trace", []),
                     "emit_terminal_block" if blocked else "request_failed",

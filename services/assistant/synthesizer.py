@@ -2,15 +2,22 @@
 
 import json
 import re
-from typing import Literal, Protocol
+from typing import Literal, NamedTuple, Protocol
 
 from services.assistant.state import AssistantExecutionOutput
 
 
+class SynthesizedAnswer(NamedTuple):
+    text: str
+    mode: Literal["local", "api"]
+    model: str | None
+    notice: str | None
+
+
 class AnswerSynthesizer(Protocol):
     @property
-    def mode(self) -> Literal["local", "intranet"]: ...
-    async def synthesize(self, output: AssistantExecutionOutput) -> str: ...
+    def mode(self) -> Literal["local", "intranet", "api"]: ...
+    async def synthesize(self, output: AssistantExecutionOutput) -> str | SynthesizedAnswer: ...
 
 
 def _quote(value: str) -> str:

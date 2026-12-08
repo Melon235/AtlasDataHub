@@ -77,6 +77,8 @@ def route_intent(
     principal: Principal,
     request: AssistantQueryRequest,
     catalog: tuple[CatalogRoutingEntry, ...] = (),
+    *,
+    allow_ambiguous: bool = False,
 ) -> AssistantPlan:
     try:
         domains = principal.resolve_effective_domains(request.requested_domains)
@@ -132,13 +134,16 @@ def route_intent(
         if scored:
             best = max(score for score, _ in scored)
             winners = [e for score, e in scored if score == best]
-            if len(winners) != 1:
+            if len(winners) == 1:
+                selected = winners[0]
+            elif not allow_ambiguous:
                 raise ScopeValidationError
-            selected = winners[0]
         elif mentioned and len(candidates) == 1 and not request.sql_override:
             selected = candidates[0]
         elif mentioned and not request.sql_override and not candidates:
             raise AuthorizationDeniedError
+    if selected and mentioned.difference({selected.domain}) and allow_ambiguous:
+        selected = None
     if selected and mentioned.difference({selected.domain}):
         raise ScopeValidationError
     domain = (

@@ -40,6 +40,7 @@ class AssistantQueryRequest(FrozenContractModel):
 
 
 class AssistantPlan(FrozenContractModel):
+    llm_planner_used: bool = False
     rag_query: NonBlankStr
     governing_document_id: str | None = None
     domains: tuple[DomainSlug, ...]
@@ -113,7 +114,9 @@ class AssistantQueryResponse(AssistantExecutionOutput):
     mcp_session_id: McpSessionId
     web_invoked: Literal[False] = False
     answer_markdown: NonBlankStr
-    synthesizer_mode: Literal["local", "intranet"]
+    synthesizer_mode: Literal["local", "intranet", "api"]
+    synthesizer_model: str | None = None
+    llm_planner_used: bool = False
     attempts: int = Field(ge=0, le=2)
     retry_budget: int = Field(ge=0, le=1)
     graph_trace: tuple[str, ...]
@@ -122,6 +125,12 @@ class AssistantQueryResponse(AssistantExecutionOutput):
     def _check(self) -> Self:
         if McpTraceCorrelation.from_trace_id(self.trace_id).mcp_session_id != self.mcp_session_id:
             raise ValueError("invalid assistant session")
+        if (self.blocked or self.status == "DENIED") and (
+            self.synthesizer_model is not None
+            or self.llm_planner_used
+            or self.synthesizer_mode != "local"
+        ):
+            raise ValueError("invalid restricted model metadata")
         if self.blocked and (
             self.status not in ("TERMINAL_BLOCK", "SECURITY_BLOCKED")
             or self.synthesizer_mode != "local"

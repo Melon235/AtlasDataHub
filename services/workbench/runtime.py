@@ -82,12 +82,19 @@ def _batch(r: Relation, p: Pipeline) -> list[Row]:
 
 
 class WorkbenchRuntime:
-    def __init__(self, root: Path, *, hash_salt: str) -> None:
+    def __init__(
+        self,
+        root: Path,
+        *,
+        hash_salt: str,
+        reuse_manifest: bool = False,
+        snapshot_directory: Path | None = None,
+    ) -> None:
         self.store = InMemoryControlPlaneStore()
         self.lock = RLock()
-        materialize_corpus(root)
+        materialize_corpus(root, reuse_manifest=reuse_manifest)
         self.warehouse = WorkbenchWarehouse(
-            root.parent, committed=self.store.is_shadow_swap_committed
+            snapshot_directory or root.parent, committed=self.store.is_shadow_swap_committed
         )
         self.pipelines: dict[str, Pipeline] = {}
         self.batches: dict[str, list[Row]] = {}

@@ -100,11 +100,17 @@ function renderAnswer(r) {
     const overview = card(root, "问数结果");
     const tags = el("div", null, "pills");
     [r.status, "attempts " + r.attempts, "retry_budget " + r.retry_budget, "sibling_cancelled " + r.sibling_cancelled, "web_invoked " + r.web_invoked].forEach(t => tags.append(pill(t)));
+    const model = r.synthesizer_mode === "api" ? "LLM API · " + r.synthesizer_model :
+        r.synthesizer_mode === "intranet" ? "内网模型" : "本地规则引擎";
+    const provenance = el("div", null, "pills");
+    provenance.append(pill(model));
+    if (r.llm_planner_used) provenance.append(pill("LLM 辅助规划"));
+    overview.append(provenance);
     const s = r.sql_panel;
     if (s?.row_count === 1 && s.columns.length === 1)
         overview.append(el("div", String(s.rows[0][0]) + " " + (r.metric_definition?.unit || ""), "value"));
     if (r.boundary_notice)
-        overview.append(el("p", r.boundary_notice));
+        overview.append(el("p", r.boundary_notice, "boundary-notice"));
     const trace = el("details");
     trace.append(el("summary", "执行追踪 · " + r.trace_id), el("pre", r.mcp_session_id + "\n" + r.graph_trace.join(" → ")));
     trace.append(tags);
@@ -146,8 +152,15 @@ function renderAnswer(r) {
     }
     if (r.rag_evidence.length) {
         const box = card(root, "本地制度依据");
-        for (const e of r.rag_evidence)
-            box.append(el("h3", e.citation_id + " · " + e.file_name), el("p", e.content), el("small", e.revision_id, "mono"));
+        for (const e of r.rag_evidence) {
+            const scores = [["Rerank","rerank_score"],["Dense","dense_score"],["BM25","bm25_score"],["RRF","fusion_score"]]
+                .filter(([,key]) => Number.isFinite(e.ranking_metadata?.[key]))
+                .map(([name,key]) => name + " " + e.ranking_metadata[key].toFixed(3));
+            box.append(el("h3", e.citation_id + " · " + e.file_name), el("p", e.content));
+            if (scores.length) box.append(el("p", scores.join(" · "), "ranking-scores"));
+            box.append(el("small", [e.relative_source_path, e.revision_id, e.content_hash,
+                e.source_anchor && JSON.stringify(e.source_anchor)].filter(Boolean).join(" · "), "mono"));
+        }
     }
     if (r.lineage_summary)
         card(root, "权限血缘摘要").append(el("p", r.lineage_summary.nodes.length + " 个节点 · " + r.lineage_summary.redacted_node_count + " 个脱敏节点"));

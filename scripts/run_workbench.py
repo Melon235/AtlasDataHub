@@ -52,15 +52,31 @@ class WorkbenchStack:
         no_dagster: bool = False,
         owner_pid: int | None = None,
         accounts: AccountDirectory | None = None,
+        rag_mcp_url: str | None = None,
+        jwt_secret_env: str = "ATLAS_JWT_SECRET",
+        knowledge_dir: Path | None = None,
     ) -> None:
+        self.knowledge_dir, self.jwt_secret_env = knowledge_dir, jwt_secret_env
+        if rag_mcp_url and knowledge_dir is None:
+            raise ValueError("共享运行模式需要知识目录")
         self.accounts = accounts
         self.config = WorkbenchConfig(
             control_port=control_port,
             data_port=data_port,
             rag_port=rag_port,
+            rag_mcp_url=rag_mcp_url,
             dagster_port=None if no_dagster else dagster_port,
         )
-        ports = [p for p in self.config.model_dump().values() if p is not None]
+        ports = [
+            p
+            for p in (
+                control_port,
+                data_port,
+                None if rag_mcp_url else rag_port,
+                self.config.dagster_port,
+            )
+            if p is not None
+        ]
         if len(ports) != len(set(ports)):
             raise ValueError("服务端口必须互不相同。")
         self.stack = ExitStack()
@@ -94,7 +110,8 @@ class WorkbenchStack:
         directory = reply.readline().decode().strip()
         if not directory:
             raise RuntimeError("本地运行目录初始化失败")
-        return Path(directory)
+        self.scratch = Path(directory)
+        return self.scratch
 
     def _child(self, argv: list[str], env: dict[str, str]) -> None:
         self._commands.write(json.dumps((argv, env)).encode() + b"\n")
@@ -122,7 +139,7 @@ class WorkbenchStack:
                     *argv,
                 ],
                 pass_fds=(parent, directory),
-                cwd=self.root.parent,
+                cwd=self.scratch,
                 start_new_session=True,
                 **options,
             )
@@ -162,8 +179,9 @@ class WorkbenchStack:
             while time.monotonic() < deadline:
                 self.check_alive()
                 try:
-                    if client.get(url).status_code in accepted:
-                        return
+                    with client.stream("GET", url) as response:
+                        if response.status_code in accepted:
+                            return
                 except httpx.TransportError:
                     pass
                 time.sleep(0.08)
@@ -191,47 +209,69 @@ class WorkbenchStack:
                 for port in (
                     self.config.control_port,
                     self.config.data_port,
-                    self.config.rag_port,
+                    None if self.config.rag_mcp_url else self.config.rag_port,
                     self.config.dagster_port,
                 ):
                     if port is not None:
                         reservations.enter_context(socket.socket()).bind((HOST, port))
             base = self._start_supervisor()
-            self.root = base / "knowledge"
+            self.root = (
+                self.knowledge_dir.absolute()
+                if self.config.rag_mcp_url and self.knowledge_dir
+                else base / "knowledge"
+            )
+            rag_auth = None
+            if self.config.rag_mcp_url:
+                key = os.environ.get(self.jwt_secret_env, "")
+                if len(key.strip().encode()) < 32:
+                    raise ValueError("共享运行模式需要配置独立的 MCP 签名密钥")
+                try:
+                    rag_auth = JwtAuthConfig(signing_secret=key)
+                except ValueError:
+                    raise ValueError("共享 MCP 签名配置无效") from None
+
             home = base / "dagster"
             home.mkdir(mode=0o700)
             (home / "dagster.yaml").write_text("telemetry:\n  enabled: false\n")
-            self.runtime = WorkbenchRuntime(self.root, hash_salt=secrets.token_hex(32))
+            self.runtime = WorkbenchRuntime(
+                self.root,
+                hash_salt=secrets.token_hex(32),
+                reuse_manifest=bool(self.config.rag_mcp_url),
+                snapshot_directory=base,
+            )
             self.stack.callback(self.runtime.warehouse.close)
             auth = self._new_auth_config()
             c = self.config
             env = {"HOME": str(base), "LANG": "C.UTF-8", "PATH": os.environ.get("PATH", os.defpath)}
-            rag = {
-                "ENABLED": "true",
-                "AUTH_MODE": "HS256_SHARED_SECRET",
-                "HS256_SECRET": auth.signing_secret,
-                "ISSUER": auth.issuer,
-                "AUDIENCE": "atlas-rag-mcp",
-                "DOMAINS_CLAIM": "authorized_domains",
-                "CLEARANCE_CLAIM": "clearance",
-                "ROLES_CLAIM": "roles",
-                "PRINCIPAL_ID_CLAIM": "principal_id",
-                "MAX_TOKEN_TTL_SECONDS": "300",
-            }
-            self._child(
-                [
-                    exe,
-                    "mcp-serve",
-                    "--host",
-                    HOST,
-                    "--port",
-                    str(c.rag_port),
-                    "--knowledge-dir",
-                    str(self.root),
-                ],
-                env | {"ATLASRAG_MCP_" + k: v for k, v in rag.items()},
-            )
-            self._ready(f"http://{HOST}:{c.rag_port}/mcp", (401, 403, 405))
+            if c.rag_mcp_url:
+                self._ready(c.rag_mcp_url, (200, 401, 403, 405, 406))
+            else:
+                rag = {
+                    "ENABLED": "true",
+                    "AUTH_MODE": "HS256_SHARED_SECRET",
+                    "HS256_SECRET": auth.signing_secret,
+                    "ISSUER": auth.issuer,
+                    "AUDIENCE": "atlas-rag-mcp",
+                    "DOMAINS_CLAIM": "authorized_domains",
+                    "CLEARANCE_CLAIM": "clearance",
+                    "ROLES_CLAIM": "roles",
+                    "PRINCIPAL_ID_CLAIM": "principal_id",
+                    "MAX_TOKEN_TTL_SECONDS": "300",
+                }
+                self._child(
+                    [
+                        exe,
+                        "mcp-serve",
+                        "--host",
+                        HOST,
+                        "--port",
+                        str(c.rag_port),
+                        "--knowledge-dir",
+                        str(self.root),
+                    ],
+                    env | {"ATLASRAG_MCP_" + k: v for k, v in rag.items()},
+                )
+                self._ready(f"http://{HOST}:{c.rag_port}/mcp", (401, 403, 405))
             self._serve(
                 create_data_mcp_app(
                     auth,
@@ -266,6 +306,7 @@ class WorkbenchStack:
                         self.root, exe, runner=self._run_sync, scratch_dir=base
                     ),
                     workbench_enabled=True,
+                    rag_auth_config=rag_auth,
                     workbench_accounts=self.accounts,
                     workbench_config=c,
                     workbench_stager=self.runtime,
@@ -288,6 +329,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="AtlasDataHub 本地一体化工作台")
     for name, port in (("control", 8100), ("data", 8101), ("rag", 8102), ("dagster", 3000)):
         parser.add_argument("--" + name + "-port", type=int, default=port)
+    parser.add_argument("--rag-mcp-url", default=os.getenv("ATLASRAG_MCP_URL"))
+    parser.add_argument("--jwt-secret-env", default="ATLAS_JWT_SECRET")
+    parser.add_argument("--knowledge-dir", type=Path, default=os.getenv("SHARED_KNOWLEDGE_ROOT"))
     parser.add_argument("--no-dagster", action="store_true")
     parser.add_argument("--owner-pid", type=int, help=argparse.SUPPRESS)
     stop = Event()
@@ -306,7 +350,7 @@ def main() -> None:
     with WorkbenchStack(**vars(args), accounts=accounts) as stack:
         c = stack.config
         print(
-            f"治理与智能问数工作台  {stack.url}/\n结构化数据 MCP  http://{HOST}:{c.data_port}/mcp\n制度知识 MCP  http://{HOST}:{c.rag_port}/mcp",
+            f"治理与智能问数工作台  {stack.url}/\n结构化数据 MCP  http://{HOST}:{c.data_port}/mcp\n制度知识 MCP  {c.rag_mcp_url or f'http://{HOST}:{c.rag_port}/mcp'}",
             flush=True,
         )
         if c.dagster_port:

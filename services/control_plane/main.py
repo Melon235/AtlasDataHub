@@ -7,11 +7,17 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import psycopg
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Request, Response
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from services.assistant.llm_adapter import (
+    OpenAiCompatibleLlmConfig,
+    OpenAiCompatibleQueryPlanner,
+    OpenAiCompatibleSynthesizer,
+    load_llm_config_from_env,
+)
 from services.assistant.service import AssistantOrchestrationService, AssistantUnconfiguredError
 from services.control_plane.api.v1 import governance_router
 from services.control_plane.auth.jwt_auth import (
@@ -85,6 +91,8 @@ def create_control_plane_app(
     workbench_config: WorkbenchConfig | None = None,
     workbench_stager: WorkbenchStagingController | None = None,
     assistant_service: AssistantOrchestrationService | None = None,
+    llm_config: OpenAiCompatibleLlmConfig | None = None,
+    rag_auth_config: JwtAuthConfig | None = None,
     shadow_swapper: WarehouseShadowSwapper | None = None,
     knowledge_writer: KnowledgeDirectoryWriter | None = None,
     atlasrag_sync_runner: AtlasRagSyncRunner | None = None,
@@ -93,6 +101,7 @@ def create_control_plane_app(
     """Create the Control Plane FastAPI application with Fail-Closed JWT auth."""
     clients: list[DataMcpClient | AtlasRagMcpClient] = []
     runtime = assistant_service
+    model_config = llm_config or load_llm_config_from_env()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -120,17 +129,27 @@ def create_control_plane_app(
             raise PersistenceNotConfiguredError
         effective_config = auth_config if auth_config is not None else JwtAuthConfig.from_env()
         effective_config.require_separate_key(lineage_redaction_secret)
+        if rag_auth_config is not None:
+            effective_config.require_separate_key(rag_auth_config.signing_secret.encode())
         return JwtAuthService(effective_config)
 
     local = (workbench_config or WorkbenchConfig()) if workbench_enabled else None
+    if local and local.rag_mcp_url:
+        if auth_config is None or rag_auth_config is None:
+            raise PersistenceNotConfiguredError
+        auth_config.require_separate_key(rag_auth_config.signing_secret.encode())
     accounts = (workbench_accounts or AccountDirectory()) if local else None
     require_principal = build_require_principal_dependency(
         _resolve_auth_service, accounts.is_revoked if accounts else None
     )
 
+    metadata_headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+
     @application.exception_handler(JwtAuthError)
     async def _handle_jwt_auth_error(_request: Request, exc: JwtAuthError) -> JSONResponse:
         headers = {"WWW-Authenticate": "Bearer"} if exc.status_code == 401 else None
+        if _request.url.path == "/api/v1/assistant/runtime":
+            headers = (headers or {}) | metadata_headers
         return JSONResponse(
             status_code=exc.status_code,
             content={
@@ -140,6 +159,23 @@ def create_control_plane_app(
             },
             headers=headers,
         )
+
+    runtime_metadata: dict[str, object] = {
+        "rag_mode": "shared_runtime"
+        if (local.rag_mcp_url if local else os.environ.get("ATLASRAG_MCP_URL"))
+        else "local_directory",
+        "llm_enabled": model_config.enabled,
+        "llm_model": model_config.model if model_config.enabled else None,
+        "llm_planner_enabled": model_config.enabled and model_config.planner_enabled,
+    }
+
+    @application.get("/api/v1/assistant/runtime")
+    def assistant_runtime(
+        response: Response,
+        principal: Annotated[Principal, Depends(require_principal)],
+    ) -> dict[str, object]:
+        response.headers.update(metadata_headers)
+        return runtime_metadata
 
     @application.get("/healthz", response_model=HealthzResponse)
     async def healthz() -> HealthzResponse:
@@ -176,7 +212,12 @@ def create_control_plane_app(
             request_body: InternalMcpTokenRequest,
             principal: Annotated[Principal, Depends(require_principal)],
         ) -> InternalMcpTokenBundle:
-            service = _resolve_auth_service()
+            service = (
+                JwtAuthService(rag_auth_config)
+                if rag_auth_config is not None
+                and request_body.target_audience == McpTargetAudience.RAG_MCP
+                else _resolve_auth_service()
+            )
             return service.mint_internal_mcp_token(
                 principal=principal,
                 target_audience=request_body.target_audience,
@@ -206,7 +247,13 @@ def create_control_plane_app(
 
         application.include_router(
             workbench_router(
-                local, workbench_stager, _resolve_auth_service, require_principal, accounts, factory
+                local,
+                workbench_stager,
+                _resolve_auth_service,
+                require_principal,
+                accounts,
+                factory,
+                runtime_metadata,
             )
         )
 
@@ -255,7 +302,7 @@ def create_control_plane_app(
                     target_audience=McpTargetAudience.DATA_MCP,
                 )
                 rag_config = McpEndpointConfig(
-                    endpoint_url=f"http://127.0.0.1:{local.rag_port}/mcp"
+                    endpoint_url=(local.rag_mcp_url or f"http://127.0.0.1:{local.rag_port}/mcp")
                     if local
                     else os.environ.get("ATLASRAG_MCP_URL", ""),
                     target_audience=McpTargetAudience.RAG_MCP,
@@ -264,10 +311,18 @@ def create_control_plane_app(
                 raise AssistantUnconfiguredError from None
             auth = _resolve_auth_service()
             data = DataMcpClient(data_config, auth, show_local_query_plan=local is not None)
-            rag = AtlasRagMcpClient(rag_config, auth)
+            rag = AtlasRagMcpClient(
+                rag_config, JwtAuthService(rag_auth_config) if rag_auth_config else auth
+            )
             clients.extend((data, rag))
             runtime = AssistantOrchestrationService(
-                DualMcpFanOutCoordinator(data, rag), data, factory
+                DualMcpFanOutCoordinator(data, rag),
+                data,
+                factory,
+                OpenAiCompatibleSynthesizer(model_config) if model_config.enabled else None,
+                OpenAiCompatibleQueryPlanner(model_config)
+                if model_config.enabled and model_config.planner_enabled
+                else None,
             )
         return runtime
 

@@ -3,6 +3,7 @@
 import fcntl
 import json
 import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -233,9 +234,64 @@ PUBLICATIONS = publications()
 POLICY_PATH = {p.relation.code: p.path for p in PUBLICATIONS if not p.practice}
 
 
-def materialize_corpus(root: Path) -> None:
+def _check_existing_manifest(root_fd: int) -> None:
+    def unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError
+        return fields
+
+    limit = 1024 * 1024
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    known = {p.path: p for p in PUBLICATIONS}
+    seen: set[str] = set()
+    try:
+        fd = os.open(".atlasrag-mcp.json", flags, dir_fd=root_fd)
+        with os.fdopen(fd, "rb") as manifest:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > limit:
+                raise ValueError
+            raw = manifest.read(limit + 1)
+            if len(raw) > limit:
+                raise ValueError
+            documents = json.loads(raw, object_pairs_hook=unique_fields)["documents"]
+        if not isinstance(documents, list) or not documents:
+            raise ValueError
+        for item in documents:
+            path = item["path"]
+            p = known[path]
+            acl = item["acl_principals"]
+            if (
+                path in seen
+                or item["domain_id"] != p.relation.domain
+                or item["document_id"] != stage13_document_id(path)
+                or not ClearanceLevel(item["classification"]).allows(p.classification)
+                or not isinstance(acl, list)
+                or not acl
+                or not set(acl).issubset(p.acl)
+                or not isinstance(item["document_version"], str)
+                or not item["document_version"].strip()
+            ):
+                raise ValueError
+            seen.add(path)
+            domain, leaf = path.split("/")
+            directory = os.open(domain, flags | os.O_DIRECTORY, dir_fd=root_fd)
+            try:
+                info = os.stat(leaf, dir_fd=directory, follow_symlinks=False)
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise ValueError
+            finally:
+                os.close(directory)
+    except (ValueError, KeyError, TypeError, OSError, RecursionError):
+        raise ValueError("invalid knowledge manifest") from None
+
+
+def materialize_corpus(root: Path, *, reuse_manifest: bool = False) -> None:
     with _root_fd(root, create=True) as fd:
         fcntl.flock(fd, fcntl.LOCK_EX)
+        if reuse_manifest and ".atlasrag-mcp.json" in os.listdir(fd):
+            _check_existing_manifest(fd)
+            return
         if os.listdir(fd):
             raise FileExistsError("Knowledge root must be empty")
         flags = os.O_WRONLY | os.O_NOFOLLOW | os.O_CREAT | os.O_EXCL

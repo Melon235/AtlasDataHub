@@ -251,5 +251,9 @@ def test_catalog_numeric_projection_cannot_carry_free_text() -> None:
     sql_check, params = next(
         (q, args) for q, args in c.commands if q.startswith("SELECT NOT c.relrowsecurity")
     )
-    assert params is not None and params[-2] == ["amount", "refund_amount"]
+    assert params is not None
+    _, text_columns, numeric_columns, bigint_columns, _ = params
+    assert text_columns == ["customer_phone_hash", "region"]
+    assert numeric_columns == ["amount", "refund_amount"]
+    assert bigint_columns == []
     assert "'numeric','int2','int4','int8','float4','float8'" in sql_check

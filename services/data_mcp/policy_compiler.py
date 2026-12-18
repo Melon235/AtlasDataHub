@@ -293,6 +293,7 @@ class _Access:
     denied: frozenset[str]
     predicate: exp.Expression | None
     clearance: ClearanceLevel
+    order_keys_visible: bool
 
 
 def _row_filter(text: str, columns: tuple[str, ...], maximum: int) -> exp.Expression:
@@ -401,12 +402,20 @@ def _access(table: exp.Table, context: PolicyCompilationContext, nested: bool) -
         for p in policies
         if p.row_filter_sql is not None
     ]
+    visible = {
+        r.column_name: r.data_type
+        for r in asset.schema_columns
+        if not r.is_sensitive
+        and r.masking_strategy == MaskingStrategy.NONE
+        and r.column_name not in denied
+    }
     return _Access(
         physical_name,
         columns,
         frozenset(denied),
         exp.and_(*filters) if filters else None,
         min((p.max_clearance for p in policies), key=lambda c: c.rank),
+        {"order_id": "bigint", "region": "text", "report_month": "text"}.items() <= visible.items(),
     )
 
 
@@ -549,7 +558,66 @@ def _stars(tree: exp.Expression, accesses: dict[int, _Access], projection_budget
         projection_budget -= cost + width
 
 
-def _project(table: exp.Table, access: _Access) -> None:
+def order_page(table: str, region: str, month: str, after: int, limit: int) -> exp.Select:
+    if (
+        not re.fullmatch(r"derived\.[a-z][a-z0-9_]{0,62}", table)
+        or not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", region)
+        or not re.fullmatch(r"20[0-9]{2}-(0[1-9]|1[0-2])", month)
+        or type(after) is not int
+        or not 0 <= after <= 2**63 - 1
+        or type(limit) is not int
+        or not 1 <= limit <= 1000
+    ):
+        raise ValueError("Invalid order window")
+    return (
+        exp.select(*(exp.column(c) for c in ("order_id", "amount", "refund_amount")))
+        .from_(exp.table_(table.split(".")[1], db="derived"))
+        .where(
+            exp.column("region").eq(region),
+            exp.column("report_month").eq(month),
+            exp.column("order_id") > after,
+        )
+        .order_by(exp.Ordered(this=exp.column("order_id"), desc=False, nulls_first=False))
+        .limit(limit)
+    )
+
+
+def _exact_window(tree: exp.Expression) -> exp.Select | None:
+    """Rebuild from literals and require equality of the entire unqualified AST."""
+    where = tree.args.get("where")
+    outer = tree.args.get("limit")
+    if (
+        not isinstance(tree, exp.Select)
+        or not isinstance(where, exp.Where)
+        or not isinstance(outer, exp.Limit)
+    ):
+        return None
+    if not isinstance(where.this, exp.And) or not isinstance(outer.expression, exp.Literal):
+        return None
+    if not isinstance(where.this.left, exp.And):
+        return None
+    parts = (where.this.left.left, where.this.left.right, where.this.right)
+    if not all(
+        isinstance(t, (exp.EQ, exp.GT)) and isinstance(t.expression, exp.Literal) for t in parts
+    ):
+        return None
+    table = tree.find(exp.Table)
+    if table is None:
+        return None
+    region, month, start = (t.expression.name for t in parts)
+    size = outer.expression.name
+    if not re.fullmatch("[0-9]{1,19}", start) or not re.fullmatch("[0-9]{1,4}", size):
+        return None
+    try:
+        window = order_page(f"{table.db}.{table.name}", region, month, int(start), int(size))
+    except ValueError:
+        return None
+    if window != tree or window.sql(dialect="postgres") != tree.sql(dialect="postgres"):
+        return None
+    return window
+
+
+def _project(table: exp.Table, access: _Access, window: exp.Select | None) -> None:
     db, name = access.table.split(".")
     base = exp.table_(name, db=db, quoted=True)
     alias = table.args.get("alias") or exp.TableAlias(this=table.this.copy())
@@ -559,7 +627,14 @@ def _project(table: exp.Table, access: _Access) -> None:
     # COUNT(*) still needs one row per surviving base row when no column is readable.
     select = exp.select(*(allowed or [exp.Literal.number(1)])).from_(base)
     if access.predicate is not None:
-        select = select.where(access.predicate).offset(0)
+        select = select.where(access.predicate)
+        if window is not None:
+            # Preserve the barrier and the outer query. Only duplicate our own
+            # canonical, literal-only page after all column checks have passed.
+            select = select.where(window.args["where"].this)
+            select.set("order", window.args["order"].copy())
+            select.set("limit", window.args["limit"].copy())
+        select = select.offset(0)
     table.replace(exp.Subquery(this=select, alias=alias.copy()))
 
 
@@ -586,6 +661,15 @@ def _authorize(tree: exp.Expression, context: PolicyCompilationContext) -> Count
         accesses[id(table)] = access
         table.set("db", exp.to_identifier(access.table.split(".")[0]))
         schema.add_table(table, dict.fromkeys(access.columns, "UNKNOWN"))
+    window = None
+    if (
+        len(physical) == 1
+        and "report-exporter" in context.principal.roles
+        and accesses[id(physical[0][1])].order_keys_visible
+    ):
+        window = _exact_window(tree)
+        if window is not None and _limit_value(window.args["limit"]) > context.max_limit:
+            window = None
     _stars(tree, accesses, context.max_sql_length)
     # Classify forbidden references before the resolver can stop at an unrelated typo.
     for scope in traverse_scope(tree):
@@ -628,7 +712,7 @@ def _authorize(tree: exp.Expression, context: PolicyCompilationContext) -> Count
             if column.name not in available:
                 raise _Reject("SEC-08", RetryClass.SCHEMA_MISMATCH_REPAIRABLE)
     for _, table in physical:
-        _project(table, accesses[id(table)])
+        _project(table, accesses[id(table)], window)
     # Qualify represents a scalar projection alias on Subquery; the PostgreSQL parser
     # represents the same syntax as Alias(Subquery). Compare like ASTs on the second pass.
     for select in tree.find_all(exp.Select):

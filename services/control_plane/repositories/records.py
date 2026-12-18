@@ -18,6 +18,7 @@ from services.control_plane.repositories.errors import (
     TransactionRequiredError,
 )
 from services.control_plane.repositories.postgres import SqlConnection, database_errors
+from services.control_plane.schemas.exports import ExportPart, Retention
 from services.control_plane.schemas.jobs import Job, Outbox
 from services.control_plane.schemas.operations import VersionedRecord
 from services.control_plane.schemas.quota import Charge
@@ -25,12 +26,13 @@ from services.control_plane.schemas.subscriptions import Alarm, Fanout
 
 R = TypeVar("R", bound=VersionedRecord)
 Rows = dict[tuple[str, str], VersionedRecord]
+PURGE_BATCH = 32
 
 
 class RecordRepository(Protocol):
     def now(self) -> datetime: ...
     def try_gate(self, key: int) -> bool: ...
-    def take_due(self, model: type[R]) -> R | None: ...
+    def take_due(self, model: type[R], *, exports: bool = False) -> R | None: ...
     def page(
         self,
         model: type[R],
@@ -45,6 +47,8 @@ class RecordRepository(Protocol):
     def shared(self, model: type[R], key: str) -> R: ...
     def add(self, item: VersionedRecord) -> None: ...
     def insert_new(self, item: VersionedRecord) -> bool: ...
+    def part_for_byte(self, ref: str, offset: int) -> ExportPart: ...
+    def purge_parts(self, ref: str) -> int: ...
     def save(self, item: VersionedRecord) -> None: ...
 
 
@@ -94,17 +98,38 @@ class MemoryRecords(_Records):
         self._current()
         return datetime.now(UTC)
 
-    def take_due(self, model: type[R]) -> R | None:
+    def part_for_byte(self, ref: str, offset: int) -> ExportPart:
+        for row in self._current().values():
+            if (
+                isinstance(row, ExportPart)
+                and row.export_id == ref
+                and row.byte_start <= offset < row.byte_start + row.length
+            ):
+                return row
+        raise PersistenceError("Missing export bytes")
+
+    def purge_parts(self, ref: str) -> int:
+        rows = self._current()
+        batch = self.page(ExportPart, {"export_id": ref}, limit=PURGE_BATCH)
+        for item in batch:
+            del rows[(ExportPart.table, item.record_id)]
+        return len(batch)
+
+    def take_due(self, model: type[R], *, exports: bool = False) -> R | None:
         now = self.now()
         candidates = []
         for item in self._current().values():
+            if isinstance(item, Job) and (item.kind == "REPORT_EXPORT") != exports:
+                continue
             if (
-                not isinstance(item, (Job, Outbox, Charge, Alarm, Fanout))
+                not isinstance(item, (Job, Outbox, Charge, Alarm, Fanout, Retention))
                 or item.table != model.table
             ):
                 continue
             if item.ready_at <= now and item.state in (
-                ("PENDING",)
+                ("HELD",)
+                if isinstance(item, Retention)
+                else ("PENDING",)
                 if isinstance(item, Outbox)
                 else ("WAITING", "RESERVED", "SENT")
                 if isinstance(item, Charge)
@@ -208,15 +233,38 @@ class PostgresRecords(_Records):
             raise PersistenceError("Control-plane clock unavailable")
         return result
 
-    def take_due(self, model: type[R]) -> R | None:
+    def part_for_byte(self, ref: str, offset: int) -> ExportPart:
+        query = sql.SQL(
+            "SELECT * FROM export_parts WHERE export_id=%s AND byte_start<=%s ORDER BY byte_start DESC LIMIT 1"
+        ).format()
+        rows = self._rows(query, (ref, offset))
+        if not rows:
+            raise PersistenceError("Missing export bytes")
+        part = self._decode(ExportPart, rows[0])
+        if offset >= part.byte_start + part.length:
+            raise PersistenceError("Discontinuous export")
+        return part
+
+    def purge_parts(self, ref: str) -> int:
+        query = sql.SQL(
+            "DELETE FROM export_parts WHERE record_id IN (SELECT record_id FROM export_parts "
+            "WHERE export_id=%s ORDER BY ordinal LIMIT %s) RETURNING 1"
+        ).format()
+        return len(self._rows(query, (ref, PURGE_BATCH)))
+
+    def take_due(self, model: type[R], *, exports: bool = False) -> R | None:
+        state: sql.Composable
         if model.table == Outbox.table:
             state = sql.SQL("state='PENDING'")
         elif model.table == Charge.table:
             state = sql.SQL("state IN ('WAITING','RESERVED','SENT')")
         elif model.table in (Alarm.table, Fanout.table):
             state = sql.SQL("state='WAITING'")
+        elif model.table == Retention.table:
+            state = sql.SQL("state='HELD'")
         elif model.table == Job.table:
-            state = sql.SQL("state IN ('READY','RETRY','RUNNING')")
+            lane = sql.SQL("kind='REPORT_EXPORT'") if exports else sql.SQL("kind<>'REPORT_EXPORT'")
+            state = sql.SQL("state IN ('READY','RETRY','RUNNING') AND {}").format(lane)
         else:
             raise PersistenceError("Not a queue")
         query = sql.SQL(

@@ -132,12 +132,14 @@ class SharedSessions:
             known = {d for e in row.entries for d in e.domains}
             if authority is not None:
                 known.update(authority.principal.authorized_domains)
-                tx.records.save(authority.advance(enabled=False))
             domains = tuple(sorted(known))
             if not set(domains).issubset(actor.authorized_domains):
                 raise AuthorizationDeniedError
             floor = max(int(time.time()), row.min_token_iat)
+            # Match login and download lock order, sessions before delegated authority.
             tx.records.save(row.advance(min_token_iat=floor, entries=()))
+            if authority is not None:
+                tx.records.save(authority.advance(enabled=False))
             for domain in domains:
                 tx.domains.bump_domain_epoch(domain)
             audit(tx, actor, "account_token_revoked", domains)

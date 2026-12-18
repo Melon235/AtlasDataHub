@@ -7,6 +7,7 @@ from threading import Event
 
 from services.control_plane.database import control_uow
 from services.control_plane.repositories.errors import PersistenceError
+from services.control_plane.services.export_retention import purge_expired
 from services.control_plane.services.jobs import JobService, LeaseLost
 from services.control_plane.services.quota import QuotaService
 from services.control_plane.services.report_schedule import SubscriptionScheduler
@@ -26,7 +27,8 @@ def main() -> int:
         try:
             swept = quota.reap_one()
             scheduled = scheduler.tick()
-            active = jobs.tick() or swept or scheduled
+            purged = purge_expired(control_uow)
+            active = jobs.tick() or swept or scheduled or purged
         except LeaseLost:
             logging.warning("Worker lease expired or task cancelled")
             active = False

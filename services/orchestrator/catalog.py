@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from services.control_plane.schemas.contracts import (
     AssetType,
@@ -16,6 +16,23 @@ class Pipeline:
     staging: str
     live: str
     asset: DataAssetSpec
+    monthly_orders: bool = False
+
+
+def monthly_sales(p: Pipeline) -> Pipeline:
+    """Opt-in schema for a registered, nonpersonal sequence key on monthly orders."""
+    if p.domain != "sales" or any(
+        r.column_name in ("report_month", "order_id") for r in p.asset.schema_columns
+    ):
+        raise ValueError("Invalid monthly sales pipeline")
+    columns = (
+        *p.asset.schema_columns,
+        ColumnMaskingRule(column_name="report_month", data_type="text"),
+        ColumnMaskingRule(column_name="order_id", data_type="bigint"),
+    )
+    return replace(
+        p, asset=p.asset.model_copy(update={"schema_columns": columns}), monthly_orders=True
+    )
 
 
 def _pipeline(

@@ -1,4 +1,4 @@
-"""One finance employee crosses all five stages through the shared business API."""
+"""One finance employee reconciles a corrected edition and downloads its orders through the shared business API."""
 
 import asyncio
 import json
@@ -16,6 +16,9 @@ from services.control_plane.auth.sessions import SharedSessions
 from services.control_plane.database import control_uow
 from services.control_plane.main import create_control_plane_app
 from services.control_plane.schemas.contracts import ClearanceLevel, Principal
+from services.control_plane.services.export_csv import HEADER
+from services.control_plane.services.export_files import ExportCipher
+from services.control_plane.services.export_work import ExportWorker
 from services.control_plane.services.jobs import JobService
 from services.control_plane.services.report_schedule import SubscriptionScheduler
 from services.control_plane.services.reports import ReportService
@@ -63,8 +66,12 @@ def drain() -> None:
 
 @pytest.mark.integration
 def test_finance_journey(
-    resource: WarehouseMaterializerResource, pipeline: Pipeline, env: dict[str, str]
+    resource: WarehouseMaterializerResource,
+    pipeline: Pipeline,
+    env: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("ATLAS_EXPORT_KEY_HEX", secrets.token_hex(32))
     warehouse = publish_data(resource, pipeline, env)
     asyncio.run(_reconcile(warehouse, pipeline, env))
 
@@ -73,7 +80,7 @@ async def _reconcile(
     warehouse: WarehouseReadOnlyExecutor, pipeline: Pipeline, env: dict[str, str]
 ) -> None:
     owner = person("asset_manager", "asset-owner:" + pipeline.asset.asset_id)
-    employee = person("finance_reconciliation")
+    employee = person("finance_reconciliation", "report-exporter")
     with control_uow() as tx:
         template = policy().model_copy(
             update={
@@ -137,11 +144,13 @@ async def _reconcile(
             ) as client,
         ):
 
-            async def write(p: Principal, path: str, body: dict[str, Any]) -> dict[str, Any]:
+            async def write(
+                p: Principal, path: str, body: dict[str, Any], code: int = 200
+            ) -> dict[str, Any]:
                 resp = await client.post(
                     path, headers=auth[p.principal_id] | {"Idempotency-Key": uuid4().hex}, json=body
                 )
-                assert resp.status_code == 200
+                assert resp.status_code == code
                 payload: dict[str, Any] = resp.json()
                 return payload
 
@@ -162,6 +171,8 @@ async def _reconcile(
                 "reports/" + (await write(PUBLISHER, "reports", MONTH.model_dump()))["entity_id"]
             )
             await read(report, 403)
+            purpose = {"purpose": "RECONCILIATION"}
+            await write(employee, report + "/versions/1/exports", purpose, 403)
             grant = (
                 "access/requests/"
                 + (
@@ -234,6 +245,15 @@ async def _reconcile(
             assert (await read(notice))["edition"]["amount_cents"] == 18000
             await write(employee, notice + "/ack", {})
             assert (await read(notice))["acknowledged"]
+            export = await write(employee, report + "/versions/2/exports", purpose, 202)
+            file = "exports/" + export["entity_id"] + "/file"
+            worker = ExportWorker(control_uow, data, ExportCipher.from_env(AUTH))
+            assert await worker.tick()
+            assert await worker.tick()
+            response = await client.get(file, headers=auth[employee.principal_id])
+            assert response.status_code == 200 and response.content == (
+                HEADER + b"1,12000,1200,10800,10800\r\n2,8000,800,7200,7200\r\n"
+            )
             await write(
                 owner,
                 grant + "/decisions",
@@ -241,6 +261,11 @@ async def _reconcile(
             )
             await read(report + "/versions/1", 403)
             await read(notice, 403)
+            await read(file, 403)
+            denied = await client.get(
+                file, headers=auth[employee.principal_id] | {"Range": "bytes=0-20"}
+            )
+            assert denied.status_code == 403 and "content-range" not in denied.headers
             await read(report, 403)
             assert (await write(employee, "assistant/query", ask))["status"] == "DENIED"
             assert len(calls) == 1 and (await read("ai/usage"))["user_spent"] == 67

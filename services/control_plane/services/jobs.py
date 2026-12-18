@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from enum import Enum
 from uuid import uuid4
 
 from services.control_plane.repositories.errors import (
@@ -263,7 +264,11 @@ def _builtin(tx: ControlPlaneUnitOfWork, job: Job) -> str:
     raise JobRejected("INVALID_RESULT")
 
 
-EffectWriter = Callable[[ControlPlaneUnitOfWork, Job], str]
+class Continuation(Enum):
+    NEXT_PAGE = "NEXT_PAGE"
+
+
+EffectWriter = Callable[[ControlPlaneUnitOfWork, Job], str | Continuation]
 
 
 class JobService:
@@ -343,6 +348,9 @@ class JobService:
         def write(tx: ControlPlaneUnitOfWork) -> CommandResult:
             row = tx.records.get(Job, ref)
             _authorize(tx, p, row)
+            if row.kind == "REPORT_EXPORT":
+                # Export cancellation must also invalidate the file and arrange cleanup.
+                raise AuthorizationDeniedError
             if row.kind != "QUALITY_CHECK" and "platform-admin" not in p.roles:
                 raise AuthorizationDeniedError
             if body.action == "RECONCILE" and "platform-admin" not in p.roles:
@@ -400,15 +408,19 @@ class JobService:
 
         return atomic(self.factory, write)
 
-    def claim(self) -> Job | None:
+    def claim(self, *, exports: bool = False) -> Job | None:
         def write(tx: ControlPlaneUnitOfWork) -> Job | None:
             tx.set_queue_claim()
-            row = tx.records.take_due(Job)
+            row = tx.records.take_due(Job, exports=exports)
             if row is None:
                 return None
             if row.attempts >= self.max_attempts:
                 dead = row.advance(state="FAILED", failure="LEASE_EXHAUSTED", worker="")
                 tx.records.save(dead)
+                if dead.kind == "REPORT_EXPORT":
+                    from services.control_plane.services.export_retention import stop_failed
+
+                    stop_failed(tx, dead)
                 _log(tx, dead, "job_exhausted")
                 return None
             job = row.advance(
@@ -444,6 +456,17 @@ class JobService:
             result = effect(tx, row)
             # The same conditional transition fences business writes and the result receipt.
             _current(tx, lease)
+            if isinstance(result, Continuation):
+                if row.kind != "REPORT_EXPORT":
+                    raise JobRejected("INVALID_RESULT")
+                # The page and cursor are durable before another worker can take over.
+                # Reset retries for the next page, never the monotonic lease fence.
+                ready = row.advance(
+                    state="READY", attempts=0, worker="", failure="NONE", ready_at=tx.records.now()
+                )
+                tx.records.save(ready)
+                _log(tx, ready, "job_checkpoint")
+                return ready
             tx.records.add(
                 Effect(
                     record_id=row.record_id,
@@ -509,6 +532,10 @@ class JobService:
                 from services.control_plane.services.subscriptions import suspend
 
                 suspend(tx, row)
+            if row.kind == "REPORT_EXPORT" and state in ("BLOCKED", "FAILED"):
+                from services.control_plane.services.export_retention import stop_failed
+
+                stop_failed(tx, updated)
             _log(tx, updated, "job_failed")
             return updated
 

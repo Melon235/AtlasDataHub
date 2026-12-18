@@ -21,8 +21,8 @@ from services.control_plane.services.shadow_swap_service import (
     staging_quality_seal,
 )
 from services.knowledge_sync.bridge import stage13_document_id
-from services.orchestrator.catalog import PIPELINES, Pipeline
-from services.orchestrator.resources import WarehouseMaterializerResource
+from services.orchestrator.catalog import Pipeline
+from services.orchestrator.resources import WarehouseMaterializerResource, configured_pipelines
 
 
 class StagingConfig(Config):
@@ -128,7 +128,7 @@ def _domain_assets(p: Pipeline) -> tuple[tuple[AssetsDefinition, ...], AssetChec
     return (raw, stage, publish), gate
 
 
-DOMAINS = [_domain_assets(p) for p in PIPELINES]
+DOMAINS = [_domain_assets(p) for p in configured_pipelines()]
 
 
 @asset(

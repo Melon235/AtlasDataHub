@@ -6,7 +6,7 @@ ATLAS_ENV_FILE ?= deploy/.env
 COMPOSE_FILE := deploy/docker-compose.yml
 
 .PHONY: benchmark test-integration workbench setup format format-check lint typecheck architecture-check test verify \
-	infra-up-core infra-up-rag infra-up-orchestrator infra-up-full infra-down migrate
+	infra-up-core infra-up-rag infra-up-orchestrator infra-up-full infra-up-exports infra-down migrate
 
 setup:
 	$(UV) sync
@@ -49,8 +49,11 @@ infra-up-orchestrator:
 infra-up-full:
 	docker compose --env-file "$(ATLAS_ENV_FILE)" -f "$(COMPOSE_FILE)" --profile full up -d
 
+infra-up-exports:
+	docker compose --env-file "$(ATLAS_ENV_FILE)" -f "$(COMPOSE_FILE)" --profile worker --profile exports up -d
+
 infra-down:
-	docker compose --env-file "$(ATLAS_ENV_FILE)" -f "$(COMPOSE_FILE)" --profile full down
+	docker compose --env-file "$(ATLAS_ENV_FILE)" -f "$(COMPOSE_FILE)" --profile full --profile exports down
 
 migrate:
 	$(UV) run --env-file "$(ATLAS_ENV_FILE)" --frozen alembic upgrade head
@@ -69,9 +72,17 @@ export-corpus:
 	@test -n "$(OUTPUT_DIR)" || { echo "Specify OUTPUT_DIR"; exit 2; }
 	$(UV_RUN_OFFLINE) python -m scripts.export_enterprise_corpus --output-dir "$(OUTPUT_DIR)"
 
-.PHONY: test-backend test-disposable
+.PHONY: test-backend test-disposable benchmark-exports
 test-backend:
-	$(UV_RUN_OFFLINE) pytest -q tests/stage7 tests/stage8 tests/stage9 tests/stage10 tests/stage11 tests/stage12
+	$(UV_RUN_OFFLINE) pytest -q tests/stage7 tests/stage8 tests/stage9 tests/stage10 tests/stage11 tests/stage12 tests/stage13
 
 test-disposable:
 	$(UV_RUN_OFFLINE) python -m scripts.run_disposable_integration
+
+# Rotate the three variants. Every run creates new disposable databases.
+benchmark-exports:
+	@set -e; for variant in single batch outer outer single batch batch outer single; do \
+		ATLAS_TEST_EXPORT_VARIANT=$$variant ATLAS_TEST_EXPORT_ROWS=100003 \
+		PYTEST_ADDOPTS='-k report_export_concurrent_submission_and_restart' \
+		$(MAKE) test-disposable; \
+	done

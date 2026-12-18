@@ -6,11 +6,12 @@ name: atlas-datahub
 #   - orchestrator: postgres, redis, dagster-webserver, dagster-daemon
 #   - worker:       postgres and the independent control-plane worker
 #   - full:         all services above with bounded single-host memory limits
+#   - exports:      opt-in CSV export worker plus core services
 
 services:
   postgres:
     image: postgres:17.8-alpine
-    profiles: ["core", "rag", "orchestrator", "worker", "full"]
+    profiles: ["core", "rag", "orchestrator", "worker", "full", "exports"]
     restart: unless-stopped
     mem_limit: 1536m
     environment:
@@ -34,7 +35,7 @@ services:
 
   redis:
     image: redis:8.2.10-alpine
-    profiles: ["core", "rag", "orchestrator", "full"]
+    profiles: ["core", "rag", "orchestrator", "full", "exports"]
     restart: unless-stopped
     mem_limit: 512m
     command:
@@ -57,7 +58,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.api
-    profiles: ["core", "full"]
+    profiles: ["core", "full", "exports"]
     restart: unless-stopped
     mem_limit: 512m
     working_dir: /workspace
@@ -76,6 +77,7 @@ services:
       ATLAS_JWT_SECRET: "${ATLAS_JWT_SECRET:?ATLAS_JWT_SECRET is required}"
       ATLAS_JWT_ISSUER: "${ATLAS_JWT_ISSUER:-atlas-control-plane}"
       ATLAS_SHARED_SESSIONS: "${ATLAS_SHARED_SESSIONS:-0}"
+      ATLAS_EXPORT_KEY_HEX: "${ATLAS_EXPORT_KEY_HEX:-}"
       ATLAS_LLM_ENABLED: "${ATLAS_LLM_ENABLED:-false}"
       ATLAS_LLM_ENDPOINT_URL: "${ATLAS_LLM_ENDPOINT_URL:-}"
       ATLAS_LLM_ALLOWED_HOSTS: "${ATLAS_LLM_ALLOWED_HOSTS:-}"
@@ -115,11 +117,34 @@ services:
     networks:
       - atlas_internal
 
+  export-worker:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.api
+    profiles: ["exports"]
+    restart: "on-failure:3"
+    mem_limit: 384m
+    command: ["python", "-m", "services.control_plane.export_worker"]
+    environment:
+      CONTROL_PLANE_POSTGRES_DSN: "${EXPORT_CONTROL_PLANE_DSN:-}"
+      ATLAS_CONTROL_DB_SLOTS: "3"
+      ATLAS_JWT_SECRET: "${ATLAS_JWT_SECRET:?ATLAS_JWT_SECRET is required}"
+      ATLAS_JWT_ISSUER: "${ATLAS_JWT_ISSUER:-atlas-control-plane}"
+      ATLAS_EXPORT_KEY_HEX: "${ATLAS_EXPORT_KEY_HEX:-}"
+      DATA_MCP_URL: "http://data-mcp:8101/mcp"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      data-mcp:
+        condition: service_started
+    networks:
+      - atlas_internal
+
   data-mcp:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.api
-    profiles: ["core", "full"]
+    profiles: ["core", "full", "exports"]
     restart: unless-stopped
     mem_limit: 512m
     working_dir: /workspace
@@ -273,6 +298,7 @@ services:
       DAGSTER_POSTGRES_DSN: "${DAGSTER_POSTGRES_DSN:-}"
       DAGSTER_HOME: /var/lib/dagster
       DAGSTER_REQUIRE_POSTGRES: "1"
+      ATLAS_MONTHLY_ORDERS: "${ATLAS_MONTHLY_ORDERS:-0}"
       CONTROL_PLANE_POSTGRES_DSN: "${DAGSTER_CONTROL_PLANE_DSN:-}"
       SHARED_KNOWLEDGE_ROOT: /var/lib/atlas/shared_knowledge
       ATLASRAG_SYNC_EXECUTABLE: "${ATLASRAG_SYNC_EXECUTABLE:-/opt/atlas-tools/bin/atlasrag}"
@@ -311,6 +337,7 @@ services:
       DAGSTER_POSTGRES_DSN: "${DAGSTER_POSTGRES_DSN:-}"
       DAGSTER_HOME: /var/lib/dagster
       DAGSTER_REQUIRE_POSTGRES: "1"
+      ATLAS_MONTHLY_ORDERS: "${ATLAS_MONTHLY_ORDERS:-0}"
       CONTROL_PLANE_POSTGRES_DSN: "${DAGSTER_CONTROL_PLANE_DSN:-}"
       SHARED_KNOWLEDGE_ROOT: /var/lib/atlas/shared_knowledge
       ATLASRAG_SYNC_EXECUTABLE: "${ATLASRAG_SYNC_EXECUTABLE:-/opt/atlas-tools/bin/atlasrag}"

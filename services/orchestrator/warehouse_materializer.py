@@ -6,6 +6,7 @@ from contextlib import AbstractContextManager, closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
+from uuid import uuid4
 
 from psycopg import sql
 from psycopg.pq import TransactionStatus
@@ -87,6 +88,20 @@ class InMemoryStagingMaterializer:
         source = self.batches[p.raw]
         rules = p.asset.schema_columns
         rows = source if bypass else apply_masking_rules(source, rules, hash_salt=self.salt)
+        if p.monthly_orders:
+            seen: set[tuple[str, str, int]] = set()
+            for row in rows:
+                region, period, position = row["region"], row["report_month"], row["order_id"]
+                if (
+                    not isinstance(region, str)
+                    or not isinstance(period, str)
+                    or not re.fullmatch(r"20[0-9]{2}-(0[1-9]|1[0-2])", period)
+                    or type(position) is not int
+                    or not 0 < position <= 2**63 - 1
+                    or (region, period, position) in seen
+                ):
+                    raise ValueError("INVALID_ORDER_KEY")
+                seen.add((region, period, position))
         cols = tuple(
             r.column_name
             for r in rules
@@ -125,6 +140,45 @@ class InMemoryStagingMaterializer:
                 yield checked
             finally:
                 checked.active = False
+
+
+def _monthly_mismatch(
+    c: _Cursor,
+    raw: sql.Identifier,
+    stage: sql.Identifier,
+    expr: sql.Composable,
+    revealed: sql.Composable,
+    copied: sql.Composable,
+) -> bool:
+    # The candidate is already exclusively locked. Freeze the source for all
+    # evidence statements in this transaction, including the final row counts.
+    c.execute(sql.SQL("LOCK TABLE ONLY {} IN SHARE MODE").format(raw))
+
+    def hit(query: sql.Composed) -> bool:
+        c.execute(query)
+        found = c.fetchone()
+        if not found or len(found) != 1 or not isinstance(found[0], bool):
+            raise ValueError("QUALITY_EVIDENCE_MISSING")
+        return found[0]
+
+    # Hashing only partitions work. Every row (even a bad null key) belongs to
+    # exactly one bucket. EXCEPT ALL compares the entire row with multiplicity.
+    # A multiset subset of equal cardinality is equal in both directions.
+    for bucket in range(4):
+        partition = sql.SQL("(coalesce(pg_catalog.hashint8(order_id),0) & 3)={}").format(
+            sql.Literal(bucket)
+        )
+        if hit(
+            sql.SQL(
+                "SELECT EXISTS ((SELECT {0} FROM ONLY {1} WHERE {3})"
+                " EXCEPT ALL (SELECT * FROM ONLY {2} WHERE {3}))"
+            ).format(expr, raw, stage, partition)
+        ):
+            return True
+    # Cross-row plaintext checks must include the whole publication.
+    return hit(sql.SQL("SELECT EXISTS(SELECT FROM ONLY {} WHERE {})").format(raw, revealed)) or hit(
+        sql.SQL("WITH actual AS (SELECT * FROM ONLY {}) SELECT {}").format(stage, copied)
+    )
 
 
 class PostgresPgcryptoStagingMaterializer:
@@ -174,6 +228,9 @@ class PostgresPgcryptoStagingMaterializer:
             AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a WHERE a.attrelid=c.oid
             AND a.attnum>0 AND NOT a.attisdropped AND a.attname=ANY(%s)
             AND a.atttypid <> ALL(ARRAY['numeric','int2','int4','int8','float4','float8']::regtype[]))
+            AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a WHERE a.attrelid=c.oid
+            AND a.attnum>0 AND NOT a.attisdropped AND a.attname=ANY(%s)
+            AND a.atttypid<>'int8'::regtype)
             AND NOT EXISTS (SELECT FROM pg_catalog.pg_roles owner
                 WHERE owner.oid IN (c.relowner, (SELECT nspowner FROM pg_catalog.pg_namespace WHERE oid=c.relnamespace),
                       (SELECT nspowner FROM pg_catalog.pg_namespace WHERE nspname='staging_derived'))
@@ -197,6 +254,7 @@ class PostgresPgcryptoStagingMaterializer:
                     if r.masking_strategy == MaskingStrategy.GENERALIZE
                     or (r.masking_strategy == MaskingStrategy.NONE and r.data_type == "numeric")
                 ],
+                [r.column_name for r in p.asset.schema_columns if r.data_type == "bigint"],
                 oid,
             ),
         )
@@ -250,6 +308,20 @@ class PostgresPgcryptoStagingMaterializer:
             c.execute(sql.SQL("DROP TABLE IF EXISTS {}").format(stage))
             c.execute(sql.SQL("CREATE TABLE {} AS SELECT {} FROM ONLY {}").format(stage, expr, raw))
             c.execute(sql.SQL("REVOKE ALL ON TABLE {} FROM PUBLIC, warehouse_ro").format(stage))
+            if p.monthly_orders:
+                # Enforce the cursor contract before the quality seal and pointer swap.
+                c.execute(
+                    sql.SQL(
+                        "ALTER TABLE {} ALTER COLUMN region SET NOT NULL, ALTER COLUMN report_month SET NOT NULL,"
+                        " ALTER COLUMN order_id SET NOT NULL, ADD CONSTRAINT ck_order_key CHECK (order_id>0"
+                        " AND report_month ~ '^20[0-9][0-9]-(0[1-9]|1[0-2])$')"
+                    ).format(stage)
+                )
+                c.execute(
+                    sql.SQL("CREATE UNIQUE INDEX {} ON {}(region,report_month,order_id)").format(
+                        sql.Identifier("monthly_orders_" + uuid4().hex), stage
+                    )
+                )
             oid = _relation(c, p.staging)
             if oid is None:
                 raise ValueError("STAGING_TABLE_MISSING")
@@ -298,7 +370,13 @@ class PostgresPgcryptoStagingMaterializer:
                 hidden_columns.append(sql.SQL("({}::text)").format(col))
             if rule.masking_strategy == MaskingStrategy.NONE:
                 comparisons.append(
-                    sql.SQL("{}::text ~ {}").format(col, sql.Literal(PLAINTEXT_PATTERN))
+                    # Every current phone / ID match needs at least 11 characters.
+                    # All email matches require '@'. Avoid the costly expanded regex
+                    # on shorter public scalars without narrowing either pattern.
+                    sql.SQL(
+                        "CASE WHEN length({0}::text)>=11 OR strpos({0}::text,'@')>0"
+                        " THEN {0}::text ~ {1} ELSE false END"
+                    ).format(col, sql.Literal(PLAINTEXT_PATTERN))
                 )
                 shown_columns.append(sql.SQL("({}::text)").format(col))
         # Match indexed-by-value substrings across the whole batch, without joining every
@@ -306,14 +384,17 @@ class PostgresPgcryptoStagingMaterializer:
         copied: sql.Composable = sql.SQL("false")
         if shown_columns and hidden_columns:
             copied = sql.SQL("""EXISTS (
-                WITH hidden AS MATERIALIZED (SELECT DISTINCT v FROM ONLY {}
-                    CROSS JOIN LATERAL (VALUES {}) AS secrets(v) WHERE v <> ''),
-                shown AS (SELECT DISTINCT v FROM actual
-                    CROSS JOIN LATERAL (VALUES {}) AS cells(v))
-                SELECT FROM shown CROSS JOIN (SELECT DISTINCT length(v) AS n FROM hidden) lengths
-                CROSS JOIN LATERAL generate_series(1,length(shown.v)-n+1) AS pos(i)
-                JOIN hidden ON hidden.v=substr(shown.v,i,n))""").format(
-                raw, sql.SQL(",").join(hidden_columns), sql.SQL(",").join(shown_columns)
+                WITH shown AS MATERIALIZED (SELECT DISTINCT v FROM actual
+                    CROSS JOIN LATERAL (VALUES {}) AS cells(v) WHERE v IS NOT NULL),
+                hidden AS MATERIALIZED (SELECT DISTINCT v FROM ONLY {}
+                    CROSS JOIN LATERAL (VALUES {}) AS secrets(v) WHERE v <> ''
+                    AND length(v)<=(SELECT max(length(v)) FROM shown)),
+                fragments AS MATERIALIZED (
+                    SELECT substr(shown.v,i,n) AS fragment FROM shown
+                    JOIN (SELECT DISTINCT length(v) AS n FROM hidden) lengths ON n<=length(shown.v)
+                    CROSS JOIN LATERAL generate_series(1,length(shown.v)-n+1) AS pos(i))
+                SELECT FROM fragments JOIN hidden ON hidden.v=fragment)""").format(
+                sql.SQL(",").join(shown_columns), raw, sql.SQL(",").join(hidden_columns)
             )
         revealed = sql.SQL(" OR ").join(comparisons) if comparisons else sql.SQL("false")
         with self._transaction() as c:
@@ -325,14 +406,25 @@ class PostgresPgcryptoStagingMaterializer:
                 raise ValueError("STAGING_GENERATION_CHANGED")
             _private_stage_comment(c, oid)
             self._load_key(c)
-            c.execute(
-                sql.SQL("""WITH expected AS (SELECT {} FROM ONLY {}), actual AS (SELECT * FROM ONLY {}),
-            diff AS ((TABLE actual EXCEPT ALL TABLE expected) UNION ALL (TABLE expected EXCEPT ALL TABLE actual))
-            SELECT count(*), COALESCE(sum({}),0), (SELECT CASE WHEN count(source_updated_at)<>count(*) OR max(source_updated_at)>statement_timestamp() THEN -1
-            ELSE COALESCE(ceil(extract(epoch FROM statement_timestamp()-min(source_updated_at))),0) END FROM ONLY {}),
-            EXISTS(TABLE diff) OR EXISTS(SELECT FROM ONLY {} WHERE {}) OR {} FROM actual""").format(
-                    expr, raw, stage, nulls, raw, raw, revealed, copied
+            if p.monthly_orders:
+                mismatch = _monthly_mismatch(c, raw, stage, expr, revealed, copied)
+                sources = sql.SQL("WITH actual AS (SELECT * FROM ONLY {})").format(stage)
+                evidence = sql.SQL("count(*)<>(SELECT count(*) FROM ONLY {}) OR {}").format(
+                    raw, sql.Literal(mismatch)
                 )
+            else:
+                sources = sql.SQL("""WITH expected AS (SELECT {} FROM ONLY {}), actual AS (SELECT * FROM ONLY {}),
+                diff AS ((TABLE actual EXCEPT ALL TABLE expected) UNION ALL (TABLE expected EXCEPT ALL TABLE actual))""").format(
+                    expr, raw, stage
+                )
+                evidence = sql.SQL(
+                    "EXISTS(TABLE diff) OR EXISTS(SELECT FROM ONLY {} WHERE {}) OR {}"
+                ).format(raw, revealed, copied)
+            c.execute(
+                sql.SQL("""{} SELECT count(*), COALESCE(sum({}),0),
+            (SELECT CASE WHEN count(source_updated_at)<>count(*) OR max(source_updated_at)>statement_timestamp() THEN -1
+            ELSE COALESCE(ceil(extract(epoch FROM statement_timestamp()-min(source_updated_at))),0) END FROM ONLY {}),
+            {} FROM actual""").format(sources, nulls, raw, evidence)
             )
             rec = c.fetchone()
             if rec is None or len(rec) != 4:

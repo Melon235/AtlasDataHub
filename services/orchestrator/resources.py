@@ -34,7 +34,7 @@ from services.knowledge_sync.bridge import (
     SubprocessAtlasRagSyncRunner,
     _root_fd,
 )
-from services.orchestrator.catalog import PIPELINES
+from services.orchestrator.catalog import PIPELINES, Pipeline, monthly_sales
 from services.orchestrator.masking import Row, apply_masking_rules
 from services.orchestrator.warehouse_materializer import (
     InMemoryStagingMaterializer,
@@ -70,6 +70,13 @@ class WarehouseMaterializerResource:
     materializer: StagingWarehouseMaterializer
     control: ControlPlaneResource
     requests: dict[tuple[str, str], ShadowSwapRequest] = field(default_factory=dict)
+
+
+def configured_pipelines() -> tuple[Pipeline, ...]:
+    mode = os.getenv("ATLAS_MONTHLY_ORDERS", "0")
+    if mode not in ("0", "1"):
+        raise ValueError("Invalid ATLAS_MONTHLY_ORDERS")
+    return (monthly_sales(PIPELINES[0]), *PIPELINES[1:]) if mode == "1" else PIPELINES
 
 
 def create_runtime(
@@ -121,6 +128,11 @@ def create_runtime(
                 dict(employee_id_hash="EMP-10001", salary_band=19600, department="运营")
             ],
         }
+        pipelines = configured_pipelines()
+        if pipelines[0].monthly_orders:
+            batches[pipelines[0].raw] = [
+                dict(batches[pipelines[0].raw][0], report_month="2026-09", order_id=1)
+            ]
         salt = hash_salt or secrets.token_hex(32)
         prior_values = {
             "sales": {"amount": 100},
@@ -128,7 +140,7 @@ def create_runtime(
             "hr": {"salary_band": 12000},
         }
         with memory() as tx:
-            for p in PIPELINES:
+            for p in pipelines:
                 tx.domains.create(
                     DomainSpec(
                         domain_id=p.domain,

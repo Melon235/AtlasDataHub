@@ -1,7 +1,6 @@
 """End-to-end report contention with two real databases and a controlled knowledge response."""
 
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
 from functools import partial
 from threading import Barrier
 from time import perf_counter
@@ -14,14 +13,13 @@ from psycopg import sql
 
 from services.control_plane.database import ControlPool, control_uow
 from services.control_plane.repositories.errors import EntityConflictError
-from services.control_plane.schemas.contracts import ColumnMaskingRule
 from services.control_plane.schemas.reports import Submission, Ticket
 from services.control_plane.services.jobs import JobService
 from services.control_plane.services.transactions import account_key
 from services.data_mcp.catalog import verify_publications
 from services.data_mcp.executor import PostgresWarehouseReadOnlyExecutor
 from services.orchestrator.assets import _domain_assets
-from services.orchestrator.catalog import Pipeline
+from services.orchestrator.catalog import Pipeline, monthly_sales
 from services.orchestrator.resources import WarehouseMaterializerResource
 from tests.integration.test_postgres_redis_dagster_integration import env as env
 from tests.integration.test_postgres_redis_dagster_integration import ident
@@ -37,23 +35,19 @@ pytestmark = pytest.mark.integration
 def publish_data(
     resource: WarehouseMaterializerResource, pipeline: Pipeline, env: dict[str, str]
 ) -> PostgresWarehouseReadOnlyExecutor:
-    col = ColumnMaskingRule(column_name="report_month", data_type="text")
-    p = replace(
-        pipeline,
-        asset=pipeline.asset.model_copy(
-            update={"schema_columns": (*pipeline.asset.schema_columns, col)}
-        ),
-    )
+    p = monthly_sales(pipeline)
     with psycopg.connect(env["WAREHOUSE_WRITER_DSN"]) as cursor:
         cursor.execute(
-            sql.SQL("ALTER TABLE {} ADD COLUMN report_month TEXT DEFAULT '2026-09'").format(
-                ident(p.raw)
-            )
+            sql.SQL(
+                "ALTER TABLE {} ADD COLUMN report_month TEXT DEFAULT '2026-09', ADD COLUMN order_id BIGINT"
+            ).format(ident(p.raw))
         )
-        cursor.execute(sql.SQL("UPDATE {} SET amount=120, refund_amount=12").format(ident(p.raw)))
+        cursor.execute(
+            sql.SQL("UPDATE {} SET amount=120, refund_amount=12,order_id=1").format(ident(p.raw))
+        )
         cursor.execute(
             sql.SQL(
-                "INSERT INTO {} VALUES ('person-2','east',80,8,now(),'2026-09'),('person-3','east',150,20,now(),'2026-08'),('person-4','west',300,40,now(),'2026-09')"
+                "INSERT INTO {} VALUES ('person-2','east',80,8,now(),'2026-09',2),('person-3','east',150,20,now(),'2026-08',3),('person-4','west',300,40,now(),'2026-09',4)"
             ).format(ident(p.raw))
         )
     with control_uow() as tx:

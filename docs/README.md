@@ -1,0 +1,15 @@
+# AtlasDataHub 工程文档
+
+[后端项目概览与复现](stages/backend-portfolio.md) 通过一笔退款解释数据授权、月报异议、复核、更正、签收和明细导出。[八个业务角色的全流程测试](../tests/integration/test_finance_journey.py) 在真实控制库和只读数仓上验证各个环节。
+
+| 业务问题 | 实现与取舍 | 复核 |
+|---|---|---|
+| 热点查询怎样减少回源 | [Stage 7　共享查询与缓存](stages/stage-07-report.md) | [复核](stages/stage-07-security-audit.md) |
+| 谁能批准财务的临时权限 | [Stage 8　审批与授权](stages/stage-08-report.md) | [复核](stages/stage-08-security-audit.md) |
+| 如何处理重复消费和进程退出 | [Stage 9　事务发件箱、任务与租约](stages/stage-09-report.md) | [复核](stages/stage-09-security-audit.md) |
+| 多人同时提出异议时谁能改月报 | [Stage 10　报表发布与争议处理](stages/stage-10-report.md) | [复核](stages/stage-10-security-audit.md) |
+| 怎样限制并发和模型成本 | [Stage 11　用量计量与预算](stages/stage-11-report.md) | [复核](stages/stage-11-security-audit.md) |
+| 一次更正怎样通知所有订阅者 | [Stage 12　订阅、分批投递与签收](stages/stage-12-report.md) | [复核](stages/stage-12-security-audit.md) |
+| 明细导到一半退出或撤权怎么办 | [Stage 13　异步导出与授权续传](stages/stage-13-report.md) | [复核](stages/stage-13-security-audit.md) |
+
+[混合请求压测](benchmarks/backend-load.md) 区分已发布月报和临时问数。[明细导出实验](benchmarks/export-load.md) 区分数仓耗时、任务续跑和文件下载。[工作台基准](benchmarks/latest.md) 和 [模型运行指南](guides/real-model-runtime.md) 说明检索环境与历史测量范围。

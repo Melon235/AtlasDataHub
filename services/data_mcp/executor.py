@@ -175,6 +175,40 @@ async def settle(task: asyncio.Task[T]) -> None:
         task.exception()  # observe the child; the owner propagates its original error
 
 
+_EXACT_NUMBERS = frozenset(
+    psycopg.adapters.types[name].oid for name in ("int2", "int4", "int8", "numeric")
+)
+
+
+def _cursor_rows(cursor: _Cursor, limit: int, handle: CancelHandle) -> Iterator[tuple[Any, ...]]:
+    """Amortize server-cursor FETCH on narrow numeric pages only."""
+    columns = cursor.description
+    if (
+        isinstance(cursor, psycopg.ServerCursor)
+        and columns
+        and len(columns) <= 4
+        and all(getattr(c, "type_code", None) in _EXACT_NUMBERS for c in columns)
+    ):
+        # At most 16 rows (64 numeric cells) in flight. Never prefetch arbitrary
+        # strings, binary fields, or unknown types. The caller checks each row's bytes.
+        while limit:
+            handle.check()
+            chunk = cursor.fetchmany(min(16, limit))
+            if not chunk:
+                return
+            for row in chunk:
+                handle.check()
+                yield row
+            limit -= len(chunk)
+        return
+    for _ in range(limit):
+        handle.check()
+        row = cursor.fetchone()
+        if row is None:
+            return
+        yield row
+
+
 class PostgresWarehouseReadOnlyExecutor:
     """The factory transfers ownership of a fresh, bounded-connect-time connection."""
 
@@ -293,11 +327,7 @@ class PostgresWarehouseReadOnlyExecutor:
                         rows: list[tuple[Any, ...]] = []
                         used = 0
                         truncated = False
-                        while len(rows) < decision.applied_limit:
-                            handle.check()
-                            row = cursor.fetchone()
-                            if row is None:
-                                break
+                        for row in _cursor_rows(cursor, decision.applied_limit, handle):
                             wire_row = tuple(_wire(row))
                             used += len(to_json(wire_row)) + bool(rows)
                             if used > budget:

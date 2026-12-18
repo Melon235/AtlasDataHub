@@ -21,6 +21,7 @@ from services.assistant.llm_adapter import (
 from services.assistant.metering import BillingSession
 from services.assistant.service import AssistantOrchestrationService, AssistantUnconfiguredError
 from services.control_plane.api.business import access_router
+from services.control_plane.api.exports import export_router
 from services.control_plane.api.jobs import jobs_router
 from services.control_plane.api.quota import quota_router
 from services.control_plane.api.reports import report_router
@@ -52,6 +53,9 @@ from services.control_plane.schemas.contracts import (
     Principal,
 )
 from services.control_plane.services.capacity import CapacityExceeded
+from services.control_plane.services.export_download import ExportGone
+from services.control_plane.services.export_files import ExportCipher
+from services.control_plane.services.exports import ExportCapacityExceeded
 from services.control_plane.services.governance_service import (
     AuthorizationDeniedError,
     ControlPlaneGovernanceService,
@@ -184,6 +188,9 @@ def create_control_plane_app(
         application.include_router(access_router(require_principal, factory))
         application.include_router(jobs_router(require_principal, factory))
         application.include_router(subscription_router(require_principal, factory))
+        application.include_router(
+            export_router(sessions, factory, lambda: ExportCipher.from_env(auth_config))
+        )
         application.include_router(quota_router(require_principal, quota))
 
     metadata_headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
@@ -405,6 +412,8 @@ def create_control_plane_app(
         )
 
     error_codes = {
+        ExportCapacityExceeded: (429, "EXPORT_CAPACITY_EXCEEDED"),
+        ExportGone: (410, "EXPORT_GONE"),
         AssistantUnconfiguredError: (503, "ASSISTANT_UNCONFIGURED"),
         AuthorizationDeniedError: (403, "AUTHORIZATION_DENIED"),
         ScopeValidationError: (400, "INVALID_SCOPE"),

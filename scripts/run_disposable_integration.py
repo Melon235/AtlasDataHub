@@ -42,7 +42,10 @@ def main() -> int:
         "POSTGRES_PASSWORD": secrets.token_hex(32),
         "WAREHOUSE_RO_PASSWORD": secrets.token_hex(32),
         "POSTGRES_USER": "adh_test",
+        "EXPORT_TEST_PASSWORD": secrets.token_hex(32),
     }
+    # Optional high-volume run needs space for the raw batch, shadow, WAL and verification.
+    large = int(env.get("ATLAS_TEST_EXPORT_ROWS", "100003")) > 125_000
     flags = [
         "-e",
         "POSTGRES_PASSWORD",
@@ -50,8 +53,10 @@ def main() -> int:
         "WAREHOUSE_RO_PASSWORD",
         "-e",
         "POSTGRES_USER",
+        "-e",
+        "EXPORT_TEST_PASSWORD",
         "--tmpfs",
-        "/var/lib/postgresql/data:rw,size=512m",
+        "/var/lib/postgresql/data:rw,size=" + ("2048m" if large else "512m"),
     ]
     with (
         container("postgres:17.8-alpine", 5432, flags, env) as (pg, port),
@@ -83,7 +88,12 @@ def main() -> int:
                     "-d",
                     "postgres",
                 ],
-                stdin=source,
+                input=source.read()
+                + (
+                    b"\n\\getenv export_test_password EXPORT_TEST_PASSWORD\n"
+                    b"CREATE ROLE atlas_export_worker LOGIN NOINHERIT PASSWORD :'export_test_password';\n"
+                    b"GRANT CONNECT ON DATABASE control_plane TO atlas_export_worker;\n"
+                ),
                 stdout=subprocess.DEVNULL,
                 check=True,
                 timeout=30,
@@ -91,6 +101,7 @@ def main() -> int:
             )
         env.update(
             ATLAS_INTEGRATION_CONTROL_PLANE_DSN=root + "/control_plane",
+            ATLAS_INTEGRATION_EXPORT_DSN=f"postgresql://atlas_export_worker:{env['EXPORT_TEST_PASSWORD']}@127.0.0.1:{port}/control_plane",
             ATLAS_INTEGRATION_WAREHOUSE_WRITER_DSN=root + "/warehouse",
             ATLAS_INTEGRATION_WAREHOUSE_RO_DSN=f"postgresql://warehouse_ro:{env['WAREHOUSE_RO_PASSWORD']}@127.0.0.1:{port}/warehouse",
             ATLAS_INTEGRATION_REDIS_HOST="127.0.0.1",

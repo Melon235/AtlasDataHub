@@ -25,7 +25,7 @@ def pytest_runtest_makereport(
             for f in call.excinfo.traceback
             if "services" in Path(f.path).parts
         ]
-        origin = f" ({frames[-1]})" if frames else ""
+        origin = f" ({', '.join(frames[-4:])})" if frames else ""
         report.longrepr = (
             f"{path}:{(start_line or 0) + 1}: {report.when}: {call.excinfo.typename}{origin}"
         )

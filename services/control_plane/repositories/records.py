@@ -21,6 +21,7 @@ from services.control_plane.repositories.postgres import SqlConnection, database
 from services.control_plane.schemas.jobs import Job, Outbox
 from services.control_plane.schemas.operations import VersionedRecord
 from services.control_plane.schemas.quota import Charge
+from services.control_plane.schemas.subscriptions import Alarm, Fanout
 
 R = TypeVar("R", bound=VersionedRecord)
 Rows = dict[tuple[str, str], VersionedRecord]
@@ -41,7 +42,9 @@ class RecordRepository(Protocol):
     ) -> list[R]: ...
     def find(self, model: type[R], key: str) -> R | None: ...
     def get(self, model: type[R], key: str) -> R: ...
+    def shared(self, model: type[R], key: str) -> R: ...
     def add(self, item: VersionedRecord) -> None: ...
+    def insert_new(self, item: VersionedRecord) -> bool: ...
     def save(self, item: VersionedRecord) -> None: ...
 
 
@@ -57,7 +60,14 @@ def _validate(
         raise PersistenceError("Invalid workflow page")
 
 
-class _Read:
+class _Records:
+    def insert_new(self, item: VersionedRecord) -> bool:
+        raise NotImplementedError
+
+    def add(self, item: VersionedRecord) -> None:
+        if not self.insert_new(item):
+            raise EntityConflictError
+
     def find(self, model: type[R], key: str) -> R | None:
         raise NotImplementedError
 
@@ -68,9 +78,12 @@ class _Read:
         return item
 
 
-class MemoryRecords(_Read):
+class MemoryRecords(_Records):
     def __init__(self, current: Callable[[], Rows]) -> None:
         self._current = current
+
+    def shared(self, model: type[R], key: str) -> R:
+        return self.get(model, key)
 
     def try_gate(self, key: int) -> bool:
         # The memory UoW serializes commits through a store-wide revision.
@@ -85,13 +98,18 @@ class MemoryRecords(_Read):
         now = self.now()
         candidates = []
         for item in self._current().values():
-            if not isinstance(item, (Job, Outbox, Charge)) or item.table != model.table:
+            if (
+                not isinstance(item, (Job, Outbox, Charge, Alarm, Fanout))
+                or item.table != model.table
+            ):
                 continue
             if item.ready_at <= now and item.state in (
                 ("PENDING",)
                 if isinstance(item, Outbox)
                 else ("WAITING", "RESERVED", "SENT")
                 if isinstance(item, Charge)
+                else ("WAITING",)
+                if isinstance(item, (Alarm, Fanout))
                 else ("RUNNING", "READY", "RETRY")
             ):
                 candidates.append(item)
@@ -128,12 +146,15 @@ class MemoryRecords(_Read):
                 break
         return rows
 
-    def add(self, item: VersionedRecord) -> None:
+    def insert_new(self, item: VersionedRecord) -> bool:
         rows = self._current()
         key = (item.table, item.record_id)
-        if key in rows or item.version != 1:
+        if item.version != 1:
             raise EntityConflictError
+        if key in rows:
+            return False
         rows[key] = type(item).model_validate(item)
+        return True
 
     def save(self, item: VersionedRecord) -> None:
         rows = self._current()
@@ -150,7 +171,7 @@ def _values(item: VersionedRecord, fields: list[str]) -> tuple[object, ...]:
     return tuple(Jsonb(data[name]) if name in item.json_fields else data[name] for name in fields)
 
 
-class PostgresRecords(_Read):
+class PostgresRecords(_Records):
     def __init__(self, connection: SqlConnection) -> None:
         self._connection = connection
 
@@ -192,6 +213,8 @@ class PostgresRecords(_Read):
             state = sql.SQL("state='PENDING'")
         elif model.table == Charge.table:
             state = sql.SQL("state IN ('WAITING','RESERVED','SENT')")
+        elif model.table in (Alarm.table, Fanout.table):
+            state = sql.SQL("state='WAITING'")
         elif model.table == Job.table:
             state = sql.SQL("state IN ('READY','RETRY','RUNNING')")
         else:
@@ -201,6 +224,16 @@ class PostgresRecords(_Read):
         ).format(sql.Identifier(model.table), state)
         rows = self._rows(query, ())
         return self._decode(model, rows[0]) if rows else None
+
+    def shared(self, model: type[R], key: str) -> R:
+        """Fence publication against concurrent revocation or pointer changes."""
+        query = sql.SQL("SELECT * FROM {} WHERE record_id=%s FOR SHARE").format(
+            sql.Identifier(model.table)
+        )
+        rows = self._rows(query, (key,))
+        if not rows:
+            raise EntityNotFoundError("Operation not found")
+        return self._decode(model, rows[0])
 
     def find(self, model: type[R], key: str) -> R | None:
         query = sql.SQL("SELECT * FROM {} WHERE record_id=%s").format(sql.Identifier(model.table))
@@ -227,7 +260,7 @@ class PostgresRecords(_Read):
         ).format(sql.Identifier(model.table), sql.SQL(" AND ").join(where))
         return [self._decode(model, row) for row in self._rows(query, (*params, after, limit))]
 
-    def add(self, item: VersionedRecord) -> None:
+    def insert_new(self, item: VersionedRecord) -> bool:
         if item.version != 1:
             raise EntityConflictError
         fields = list(type(item).model_fields)
@@ -238,8 +271,7 @@ class PostgresRecords(_Read):
             sql.SQL(",").join(map(sql.Identifier, fields)),
             sql.SQL(",").join(sql.Placeholder() for _ in fields),
         )
-        if not self._rows(query, _values(item, fields)):
-            raise EntityConflictError
+        return bool(self._rows(query, _values(item, fields)))
 
     def save(self, item: VersionedRecord) -> None:
         fields = [f for f in type(item).model_fields if f != "record_id"]

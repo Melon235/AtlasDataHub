@@ -24,6 +24,7 @@ from services.control_plane.api.business import access_router
 from services.control_plane.api.jobs import jobs_router
 from services.control_plane.api.quota import quota_router
 from services.control_plane.api.reports import report_router
+from services.control_plane.api.subscriptions import subscription_router
 from services.control_plane.api.v1 import governance_router
 from services.control_plane.auth.jwt_auth import (
     DemoTokenRequest,
@@ -182,6 +183,7 @@ def create_control_plane_app(
         require_principal = sessions.require
         application.include_router(access_router(require_principal, factory))
         application.include_router(jobs_router(require_principal, factory))
+        application.include_router(subscription_router(require_principal, factory))
         application.include_router(quota_router(require_principal, quota))
 
     metadata_headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}

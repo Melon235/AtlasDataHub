@@ -4,7 +4,12 @@ from typing import ClassVar, Self
 
 from pydantic import Field
 
-from services.control_plane.schemas.contracts import DomainSlug, FrozenContractModel, NonBlankStr
+from services.control_plane.schemas.contracts import (
+    DomainSlug,
+    FrozenContractModel,
+    NonBlankStr,
+    Principal,
+)
 
 
 class VersionedRecord(FrozenContractModel):
@@ -30,3 +35,12 @@ class AccountSessions(VersionedRecord):
     json_fields = ("entries",)
     min_token_iat: int = Field(default=0, ge=0)
     entries: tuple[SessionEntry, ...] = Field(default=(), max_length=128)
+
+
+class AccountAuthority(VersionedRecord):
+    """Trusted identity provider revision for explicitly delegated work. Never a credential."""
+
+    table = "account_authorities"
+    json_fields = ("principal",)
+    principal: Principal = Field(repr=False)
+    enabled: bool = True

@@ -515,6 +515,11 @@ class InMemoryControlPlaneUnitOfWork(ControlPlaneUnitOfWork):
         self._bind(_Session(self._base.fork()))
         return self
 
+    def set_queue_claim(self) -> None:
+        # The store's compare-and-swap still guards the complete snapshot.
+        if self._session.snapshot is None:
+            raise TransactionRequiredError("No active snapshot")
+
     def set_read_only(self) -> None:
         if self._session.snapshot is None:
             raise TransactionRequiredError("No active snapshot")

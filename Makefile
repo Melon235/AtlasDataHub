@@ -71,7 +71,7 @@ export-corpus:
 
 .PHONY: test-backend test-disposable
 test-backend:
-	$(UV_RUN_OFFLINE) pytest -q tests/stage7 tests/stage8 tests/stage9 tests/stage10 tests/stage11
+	$(UV_RUN_OFFLINE) pytest -q tests/stage7 tests/stage8 tests/stage9 tests/stage10 tests/stage11 tests/stage12
 
 test-disposable:
 	$(UV_RUN_OFFLINE) python -m scripts.run_disposable_integration

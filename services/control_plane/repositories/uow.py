@@ -88,6 +88,13 @@ class PostgresControlPlaneUnitOfWork(ControlPlaneUnitOfWork):
         self._entered = self._lease.active = True
         return self
 
+    def set_queue_claim(self) -> None:
+        """Only for a single SKIP LOCKED acquisition and its versioned state transition."""
+        if not self._lease.active:
+            raise TransactionRequiredError("No active snapshot")
+        with database_errors(), self._connection.cursor(row_factory=dict_row) as cursor:
+            cursor.execute(sql.SQL("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"), ())
+
     def set_read_only(self) -> None:
         if not self._lease.active:
             raise TransactionRequiredError("No active snapshot")

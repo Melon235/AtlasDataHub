@@ -24,7 +24,6 @@ from services.control_plane.schemas.reports import (
     VersionCheck,
 )
 from services.control_plane.schemas.workflow import CommandResult
-from services.control_plane.services.access import effective_policies
 from services.control_plane.services.capacity import Capacity
 from services.control_plane.services.commands import command, has_receipt, tenant
 from services.control_plane.services.errors import AuthorizationDeniedError, ScopeValidationError
@@ -35,11 +34,15 @@ from services.control_plane.services.report_gateway import (
     fetch_evidence,
     load_facts,
 )
+from services.control_plane.services.report_schedule import published
 from services.control_plane.services.report_sources import (
     Authorization,
     StaleReport,
     authorize,
+    fence_scope,
     guarded,
+    report_scope,
+    require_current,
 )
 from services.control_plane.services.report_work import notify_subscribers, subscriber_id
 from services.control_plane.services.transactions import Factory, account_key, audit, identity
@@ -58,46 +61,6 @@ def _role(p: Principal, role: str) -> None:
 
 def _never(_: str) -> VersionedRecord:
     raise StaleReport
-
-
-def _scope(
-    tx: Tx, p: Principal, ref: str, edition_id: str | None = None
-) -> tuple[Report, Edition, Authorization]:
-    report = tx.records.get(Report, ref)
-    if tenant(p) != report.tenant or report.domain_id != report.month.domain_id:
-        raise AuthorizationDeniedError
-    edition = tx.records.get(Edition, edition_id or report.current_id)
-    if edition.report_id != ref or (
-        edition.proof and not p.clearance.allows(edition.proof.classification)
-    ):
-        raise AuthorizationDeniedError
-    grant = authorize(tx, p, report.month)
-    if (
-        grant.source.scope != edition.source.scope
-        or grant.source.asset_id != edition.source.asset_id
-        or grant.source.metric_id != edition.source.metric_id
-    ):
-        raise AuthorizationDeniedError
-    return report, edition, grant
-
-
-def _current(report: Report, edition: Edition, live: Authorization) -> None:
-    if (
-        report.current_id != edition.record_id
-        or report.version != edition.sequence
-        or live.source.batch_id != edition.source.batch_id
-        or live.source.metric_digest != edition.source.metric_digest
-    ):
-        raise StaleReport
-
-
-def _fence(tx: Tx, report: Report, live: Authorization) -> None:
-    if tuple(effective_policies(tx, live.principal, (report.domain_id,))) != live.grants:
-        raise AuthorizationDeniedError
-    if tx.domains.active_epochs_for_publication((report.domain_id,)) != {
-        report.domain_id: live.source.epoch
-    }:
-        raise StaleReport
 
 
 def _actor(tx: Tx, p: Principal, row: Ticket, role: str) -> str:
@@ -167,7 +130,7 @@ class ReportService:
                     month=month,
                     current_id=identity(report_id, 1),
                 )
-                _fence(tx, report, current)
+                fence_scope(tx, report, current)
                 first = Edition(
                     record_id=report.current_id,
                     report_id=report_id,
@@ -182,6 +145,7 @@ class ReportService:
                 )
                 tx.records.add(report)
                 tx.records.add(first)
+                published(tx, report, first)
                 return report
 
             return command(tx, p, "report_publish", key, values, (month.domain_id,), create)
@@ -194,7 +158,7 @@ class ReportService:
         payload = (ref, body.model_dump())
 
         def prepare(tx: Tx) -> CommandResult | tuple[Authorization, Edition]:
-            report, base, live = _scope(tx, p, ref)
+            report, base, live = report_scope(tx, p, ref)
             if has_receipt(tx, p, "report_refresh", key):
                 return command(tx, p, "report_refresh", key, payload, (report.domain_id,), _never)
             if (
@@ -218,12 +182,12 @@ class ReportService:
             proof = current.stamp
 
         def write(tx: Tx) -> CommandResult:
-            report, base, live = _scope(tx, p, ref)
+            report, base, live = report_scope(tx, p, ref)
 
             def update(_: str) -> Report:
                 if base != old or live != initial or report.version != body.expected_version:
                     raise StaleReport
-                _fence(tx, report, live)
+                fence_scope(tx, report, live)
                 successor = report.advance(current_id=identity(ref, report.version + 1))
                 edition = Edition(
                     record_id=successor.current_id,
@@ -241,6 +205,7 @@ class ReportService:
                 )
                 tx.records.add(edition)
                 tx.records.save(successor)
+                published(tx, successor, edition)
                 _retire_siblings(tx, base)
                 return successor
 
@@ -253,11 +218,11 @@ class ReportService:
 
     def read(self, p: Principal, ref: str, version: int | None = None) -> Edition:
         def get(tx: Tx) -> Edition:
-            report, edition, grant = _scope(
+            report, edition, grant = report_scope(
                 tx, p, ref, identity(ref, version) if version is not None else None
             )
             audit(tx, p, "report_read", (report.domain_id,))
-            _fence(tx, report, grant)
+            fence_scope(tx, report, grant)
             return edition
 
         return self._read(get)
@@ -266,11 +231,11 @@ class ReportService:
         self, p: Principal, ref: str, version: int, key: str, body: DisputeInput
     ) -> CommandResult:
         def write(tx: Tx) -> CommandResult:
-            report, base, live = _scope(tx, p, ref, identity(ref, version))
+            report, base, live = report_scope(tx, p, ref, identity(ref, version))
             owner = account_key(p)
 
             def submit(unique: str) -> Ticket:
-                _current(report, base, live)
+                require_current(report, base, live)
                 if body.reason_code == "REFUND_NOT_DEDUCTED":
                     if base.basis != "GROSS" or not base.totals.refund:
                         raise EntityConflictError
@@ -328,7 +293,7 @@ class ReportService:
     def ticket(self, p: Principal, ref: str) -> TicketView:
         def get(tx: Tx) -> TicketView:
             row = tx.records.get(Ticket, ref)
-            _scope(tx, p, row.report_id, row.edition_id)
+            report_scope(tx, p, row.report_id, row.edition_id)
             if not {HANDLER, REVIEWER, PUBLISHER}.intersection(p.roles) and not tx.records.find(
                 Submission, subscriber_id(ref, account_key(p))
             ):
@@ -340,7 +305,7 @@ class ReportService:
     def mine(self, p: Principal, ref: str) -> Submission:
         def get(tx: Tx) -> Submission:
             row = tx.records.get(Ticket, ref)
-            _scope(tx, p, row.report_id, row.edition_id)
+            report_scope(tx, p, row.report_id, row.edition_id)
             return tx.records.get(Submission, subscriber_id(ref, account_key(p)))
 
         return self._read(get)
@@ -351,7 +316,7 @@ class ReportService:
         def get(tx: Tx) -> tuple[TicketView, ...]:
             if not {HANDLER, REVIEWER, PUBLISHER}.intersection(p.roles):
                 raise AuthorizationDeniedError
-            report, base, _ = _scope(tx, p, report_id)
+            report, base, _ = report_scope(tx, p, report_id)
             rows = tx.records.page(
                 Ticket,
                 {
@@ -372,10 +337,10 @@ class ReportService:
         def write(tx: Tx) -> CommandResult:
             row = tx.records.get(Ticket, ref)
             actor = _actor(tx, p, row, HANDLER)
-            report, base, live = _scope(tx, p, row.report_id, row.edition_id)
+            report, base, live = report_scope(tx, p, row.report_id, row.edition_id)
 
             def change(_: str) -> Ticket:
-                _current(report, base, live)
+                require_current(report, base, live)
                 if isinstance(body, Proposal):
                     _expect(row, body, "WORKING")
                     if row.handler != actor:
@@ -409,8 +374,8 @@ class ReportService:
             _actor(tx, p, row, REVIEWER)
             if row.state != "REVIEW":
                 raise EntityConflictError
-            report, base, live = _scope(tx, p, row.report_id, row.edition_id)
-            _current(report, base, live)
+            report, base, live = report_scope(tx, p, row.report_id, row.edition_id)
+            require_current(report, base, live)
             return live
 
         before = await asyncio.to_thread(self._read, inspect)
@@ -431,10 +396,10 @@ class ReportService:
         def prepare(tx: Tx) -> CommandResult | Authorization:
             row = tx.records.get(Ticket, ref)
             _actor(tx, p, row, role)
-            report, base, live = _scope(tx, p, row.report_id, row.edition_id)
+            report, base, live = report_scope(tx, p, row.report_id, row.edition_id)
             if has_receipt(tx, p, action, key):
                 return command(tx, p, action, key, payload, (row.domain_id,), _never)
-            _current(report, base, live)
+            require_current(report, base, live)
             _expect(row, body, "REVIEW" if review else "READY")
             if needed and row.recommendation != "DEDUCT_REFUND":
                 raise ScopeValidationError
@@ -448,13 +413,13 @@ class ReportService:
         def write(tx: Tx) -> CommandResult:
             row = tx.records.get(Ticket, ref)
             actor = _actor(tx, p, row, role)
-            report, base, live = _scope(tx, p, row.report_id, row.edition_id)
+            report, base, live = report_scope(tx, p, row.report_id, row.edition_id)
 
             def apply(_: str) -> Ticket:
-                _current(report, base, live)
+                require_current(report, base, live)
                 if live != initial:
                     raise StaleReport
-                _fence(tx, report, live)
+                fence_scope(tx, report, live)
                 if isinstance(body, Review):
                     _expect(row, body, "REVIEW")
                     if body.verdict == "REJECT":
@@ -495,7 +460,7 @@ class ReportService:
                 tx.records.save(updated)
                 if updated.state in ("RESOLVED", "REJECTED"):
                     notify_subscribers(tx, updated)
-                _fence(tx, report, live)
+                fence_scope(tx, report, live)
                 return updated
 
             return command(tx, p, action, key, payload, (row.domain_id,), apply)
@@ -535,7 +500,9 @@ def _activate(tx: Tx, report: Report, base: Edition, row: Ticket, publisher: str
         proof=row.proof,
     )
     tx.records.add(edition)
-    tx.records.save(report.advance(current_id=next_id))
+    successor = report.advance(current_id=next_id)
+    tx.records.save(successor)
+    published(tx, successor, edition)
     _retire_siblings(tx, base, row.record_id)
     return row.advance(state="RESOLVED", merge_key="", replacement_id=next_id)
 

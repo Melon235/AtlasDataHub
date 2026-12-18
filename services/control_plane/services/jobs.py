@@ -7,9 +7,11 @@ from uuid import uuid4
 from services.control_plane.repositories.errors import (
     EntityConflictError,
     EntityNotFoundError,
+    MissingDomainEpochError,
 )
 from services.control_plane.repositories.protocols import ControlPlaneUnitOfWork
 from services.control_plane.schemas.contracts import (
+    AuditTraceRecord,
     ClearanceLevel,
     Principal,
     PrincipalType,
@@ -30,7 +32,7 @@ from services.control_plane.schemas.jobs import (
 )
 from services.control_plane.schemas.workflow import AccessCase, CommandResult
 from services.control_plane.services.commands import command, tenant
-from services.control_plane.services.errors import AuthorizationDeniedError
+from services.control_plane.services.errors import AuthorizationDeniedError, ReportBlocked
 from services.control_plane.services.transactions import (
     Factory,
     account_key,
@@ -169,23 +171,28 @@ def _current(tx: ControlPlaneUnitOfWork, lease: Job) -> Job:
 
 
 def _notify(tx: ControlPlaneUnitOfWork, job: Job) -> str:
-    if not tx.records.find(Notice, job.record_id):
-        tx.records.add(
-            Notice(
-                record_id=job.record_id,
-                owner=job.owner,
-                tenant=job.tenant,
-                domain_id=job.domain_id,
-                kind=job.kind,
-                subject=job.subject,
-                subject_version=job.subject_version,
-                created_at=tx.records.now(),
-            )
+    # The job fence and the inbox primary key already guard this insert. A
+    # separate read of an absent key creates predicate conflicts across recipients.
+    tx.records.add(
+        Notice(
+            record_id=job.record_id,
+            owner=job.owner,
+            tenant=job.tenant,
+            domain_id=job.domain_id,
+            kind=job.kind,
+            subject=job.subject,
+            subject_version=job.subject_version,
+            created_at=tx.records.now(),
         )
+    )
     return job.record_id
 
 
 def _builtin(tx: ControlPlaneUnitOfWork, job: Job) -> str:
+    if job.kind == "REPORT_DELIVERY":
+        from services.control_plane.services.subscriptions import deliver
+
+        return deliver(tx, job)
     if job.kind == "REPORT_RECOMPUTE":
         from services.control_plane.services.report_work import recompute
 
@@ -379,6 +386,7 @@ class JobService:
 
     def relay(self) -> bool:
         def write(tx: ControlPlaneUnitOfWork) -> bool:
+            tx.set_queue_claim()
             event = tx.records.take_due(Outbox)
             if event is None:
                 return False
@@ -394,6 +402,7 @@ class JobService:
 
     def claim(self) -> Job | None:
         def write(tx: ControlPlaneUnitOfWork) -> Job | None:
+            tx.set_queue_claim()
             row = tx.records.take_due(Job)
             if row is None:
                 return None
@@ -426,9 +435,12 @@ class JobService:
     def complete(self, lease: Job, effect: EffectWriter = _builtin) -> Job:
         def write(tx: ControlPlaneUnitOfWork) -> Job:
             row = _current(tx, lease)
-            if not tx.domains.get_by_id(row.domain_id).is_active:
-                raise JobRejected("PERMISSION_CHANGED")
-            tx.domains.get_domain_epochs((row.domain_id,))
+            try:
+                if not tx.domains.get_by_id(row.domain_id).is_active:
+                    raise JobRejected("PERMISSION_CHANGED")
+                tx.domains.get_domain_epochs((row.domain_id,))
+            except (EntityNotFoundError, MissingDomainEpochError):
+                raise JobRejected("PERMISSION_CHANGED") from None
             result = effect(tx, row)
             # The same conditional transition fences business writes and the result receipt.
             _current(tx, lease)
@@ -445,13 +457,28 @@ class JobService:
             _log(tx, done, "job_complete")
             return done
 
-        return atomic(self.factory, write)
+        try:
+            if lease.kind == "REPORT_DELIVERY":
+                from services.control_plane.services.capacity import CapacityExceeded
+                from services.control_plane.services.report_admission import retry_busy
 
-    def fail(self, lease: Job, reason: Failure) -> Job:
+                try:
+                    return retry_busy(lambda: atomic(self.factory, write))
+                except CapacityExceeded:
+                    raise JobRejected("TRANSIENT") from None
+            return atomic(self.factory, write)
+        except ReportBlocked as exc:
+            # Roll back the attempted effect. The denial and blocked job must
+            # become durable together, so a crash cannot redeliver a known denial.
+            return self.fail(lease, "TERMINAL_BLOCK", decision=exc.record)
+
+    def fail(self, lease: Job, reason: Failure, *, decision: AuditTraceRecord | None = None) -> Job:
         if reason == "NONE":
             raise ValueError("A failure reason is required")
 
         def write(tx: ControlPlaneUnitOfWork) -> Job:
+            if decision:
+                tx.audit_traces.append(decision)
             row = _current(tx, lease)
             state: JobState
             if reason == "UNKNOWN_OUTCOME":
@@ -478,10 +505,20 @@ class JobService:
                 from services.control_plane.services.report_work import stale
 
                 stale(tx, row)
+            if row.kind == "REPORT_DELIVERY" and reason in ("PERMISSION_CHANGED", "TERMINAL_BLOCK"):
+                from services.control_plane.services.subscriptions import suspend
+
+                suspend(tx, row)
             _log(tx, updated, "job_failed")
             return updated
 
-        return atomic(self.factory, write)
+        try:
+            return atomic(self.factory, write)
+        except LeaseLost:
+            if decision is not None:
+                record = decision
+                atomic(self.factory, lambda tx: tx.audit_traces.append(record))
+            raise
 
     def tick(self) -> bool:
         sent = self.relay()

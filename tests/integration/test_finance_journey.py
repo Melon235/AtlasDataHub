@@ -17,6 +17,7 @@ from services.control_plane.database import control_uow
 from services.control_plane.main import create_control_plane_app
 from services.control_plane.schemas.contracts import ClearanceLevel, Principal
 from services.control_plane.services.jobs import JobService
+from services.control_plane.services.report_schedule import SubscriptionScheduler
 from services.control_plane.services.reports import ReportService
 from services.data_mcp.executor import WarehouseReadOnlyExecutor
 from services.data_mcp.server import create_data_mcp_app
@@ -52,8 +53,10 @@ from tests.unit.test_repositories_uow import audit, policy
 
 def drain() -> None:
     worker = JobService(control_uow)
+    scheduler = SubscriptionScheduler(control_uow)
     for _ in range(20):
-        if not worker.tick():
+        scheduled = scheduler.tick()
+        if not worker.tick() and not scheduled:
             return
     raise AssertionError("Unexpected workflow backlog")
 
@@ -181,6 +184,7 @@ async def _reconcile(
                 )
             assert (await read(grant))["state"] == "ACTIVE"
             assert (await read(report))["amount_cents"] == 20000
+            await write(employee, report + "/subscriptions", {"frequency": "PUBLISHED"})
             ask = {
                 "question": "九月销售额和制度口径",
                 "metric_domain_id": "sales",
@@ -223,12 +227,20 @@ async def _reconcile(
             assert (
                 sum(n["kind"] == "REPORT_NOTICE" for n in await read("notices?domain=sales")) == 1
             )
+            (delivery,) = [
+                n for n in await read("notices?domain=sales") if n["kind"] == "REPORT_DELIVERY"
+            ]
+            notice = "report-deliveries/" + delivery["record_id"]
+            assert (await read(notice))["edition"]["amount_cents"] == 18000
+            await write(employee, notice + "/ack", {})
+            assert (await read(notice))["acknowledged"]
             await write(
                 owner,
                 grant + "/decisions",
                 {"expected_version": 4, "action": "REVOKE", "reason": "核对完成"},
             )
             await read(report + "/versions/1", 403)
+            await read(notice, 403)
             await read(report, 403)
             assert (await write(employee, "assistant/query", ask))["status"] == "DENIED"
             assert len(calls) == 1 and (await read("ai/usage"))["user_spent"] == 67

@@ -9,6 +9,7 @@ from services.control_plane.database import control_uow
 from services.control_plane.repositories.errors import PersistenceError
 from services.control_plane.services.jobs import JobService, LeaseLost
 from services.control_plane.services.quota import QuotaService
+from services.control_plane.services.report_schedule import SubscriptionScheduler
 
 
 def main() -> int:
@@ -17,13 +18,15 @@ def main() -> int:
     args = parser.parse_args()
     jobs = JobService(control_uow)
     quota = QuotaService(control_uow)
+    scheduler = SubscriptionScheduler(control_uow)
     stop = Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
     while not stop.is_set():
         try:
             swept = quota.reap_one()
-            active = jobs.tick() or swept
+            scheduled = scheduler.tick()
+            active = jobs.tick() or swept or scheduled
         except LeaseLost:
             logging.warning("Worker lease expired or task cancelled")
             active = False

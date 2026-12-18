@@ -12,15 +12,20 @@ from pydantic import ValidationError
 from services.control_plane.repositories.errors import EntityConflictError
 from services.control_plane.repositories.protocols import ControlPlaneUnitOfWork
 from services.control_plane.schemas.contracts import (
-    AuditTraceRecord,
     Principal,
     QualityStatus,
     RbacPolicySpec,
     SemanticMetricSpec,
     SqlDecisionOutcome,
 )
-from services.control_plane.schemas.reports import Month, Source, Totals
-from services.control_plane.services.errors import AuthorizationDeniedError, ScopeValidationError
+from services.control_plane.schemas.reports import Edition, Month, Report, Source, Totals
+from services.control_plane.services.access import effective_policies
+from services.control_plane.services.commands import tenant
+from services.control_plane.services.errors import (
+    AuthorizationDeniedError,
+    ReportBlocked,
+    ScopeValidationError,
+)
 from services.control_plane.services.transactions import Factory, atomic, identity
 from services.data_mcp.catalog import policy_context_in_transaction
 from services.data_mcp.executor import WarehouseQueryResult
@@ -31,11 +36,6 @@ from services.data_mcp.policy_compiler import (
 )
 
 T = TypeVar("T")
-
-
-class ReportBlocked(AuthorizationDeniedError):
-    def __init__(self, record: AuditTraceRecord) -> None:
-        self.record = record
 
 
 class StaleReport(EntityConflictError):
@@ -117,6 +117,46 @@ def authorize(tx: ControlPlaneUnitOfWork, p: Principal, month: Month) -> Authori
         epoch=ctx.domain_epochs[domain],
     )
     return Authorization(source, metric, query, decision.policy_digest, p, ctx.policies)
+
+
+def report_scope(
+    tx: ControlPlaneUnitOfWork, p: Principal, ref: str, edition_id: str | None = None
+) -> tuple[Report, Edition, Authorization]:
+    report = tx.records.get(Report, ref)
+    if tenant(p) != report.tenant or report.domain_id != report.month.domain_id:
+        raise AuthorizationDeniedError
+    edition = tx.records.get(Edition, edition_id or report.current_id)
+    if edition.report_id != ref or (
+        edition.proof and not p.clearance.allows(edition.proof.classification)
+    ):
+        raise AuthorizationDeniedError
+    grant = authorize(tx, p, report.month)
+    if (
+        grant.source.scope != edition.source.scope
+        or grant.source.asset_id != edition.source.asset_id
+        or grant.source.metric_id != edition.source.metric_id
+    ):
+        raise AuthorizationDeniedError
+    return report, edition, grant
+
+
+def require_current(report: Report, edition: Edition, live: Authorization) -> None:
+    if (
+        report.current_id != edition.record_id
+        or report.version != edition.sequence
+        or live.source.batch_id != edition.source.batch_id
+        or live.source.metric_digest != edition.source.metric_digest
+    ):
+        raise StaleReport
+
+
+def fence_scope(tx: ControlPlaneUnitOfWork, report: Report, live: Authorization) -> None:
+    if tuple(effective_policies(tx, live.principal, (report.domain_id,))) != live.grants:
+        raise AuthorizationDeniedError
+    if tx.domains.active_epochs_for_publication((report.domain_id,)) != {
+        report.domain_id: live.source.epoch
+    }:
+        raise StaleReport
 
 
 def read_totals(result: WarehouseQueryResult) -> Totals:

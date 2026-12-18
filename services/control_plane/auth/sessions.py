@@ -16,7 +16,11 @@ from services.control_plane.auth.jwt_auth import (
 from services.control_plane.repositories.errors import EntityConflictError
 from services.control_plane.repositories.protocols import ControlPlaneUnitOfWork
 from services.control_plane.schemas.contracts import Principal
-from services.control_plane.schemas.operations import AccountSessions, SessionEntry
+from services.control_plane.schemas.operations import (
+    AccountAuthority,
+    AccountSessions,
+    SessionEntry,
+)
 from services.control_plane.services.errors import AuthorizationDeniedError
 from services.control_plane.services.transactions import (
     Factory,
@@ -58,14 +62,24 @@ class SharedSessions:
             if not all(tx.domains.get_by_id(d).is_active for d in principal.authorized_domains):
                 raise AuthorizationDeniedError
             key = account_key(principal)
-            row = tx.records.find(AccountSessions, key)
-            if row is None:
-                tx.records.add(AccountSessions(record_id=key, entries=(entry,)))
+            # New accounts have disjoint keys. Inserting first avoids a predicate
+            # read of an empty index range for every simultaneous first login.
+            if tx.records.insert_new(AccountSessions(record_id=key, entries=(entry,))):
+                tx.records.add(AccountAuthority(record_id=key, principal=principal))
             else:
-                live = tuple(e for e in row.entries if e.expires > time.time())
+                row = tx.records.get(AccountSessions, key)
+                authority = tx.records.find(AccountAuthority, key)
+                changed = (
+                    authority is None or not authority.enabled or authority.principal != principal
+                )
+                live = () if changed else tuple(e for e in row.entries if e.expires > time.time())
                 if iat <= row.min_token_iat or len(live) >= 128:
                     raise EntityConflictError("Session issuance blocked")
                 tx.records.save(row.advance(entries=(*live, entry)))
+                if authority is None:
+                    tx.records.add(AccountAuthority(record_id=key, principal=principal))
+                elif changed:
+                    tx.records.save(authority.advance(enabled=True, principal=principal))
             audit(tx, principal, "auth_login", principal.authorized_domains)
             return token
 
@@ -114,7 +128,12 @@ class SharedSessions:
             if "platform-admin" not in actor.roles:
                 raise AuthorizationDeniedError
             row = tx.records.get(AccountSessions, identity(actor.tenant_id, principal_id))
-            domains = tuple(sorted({d for e in row.entries for d in e.domains}))
+            authority = tx.records.find(AccountAuthority, row.record_id)
+            known = {d for e in row.entries for d in e.domains}
+            if authority is not None:
+                known.update(authority.principal.authorized_domains)
+                tx.records.save(authority.advance(enabled=False))
+            domains = tuple(sorted(known))
             if not set(domains).issubset(actor.authorized_domains):
                 raise AuthorizationDeniedError
             floor = max(int(time.time()), row.min_token_iat)

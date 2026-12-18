@@ -14,6 +14,7 @@ from services.control_plane.schemas.contracts import (
     RbacPolicySpec,
 )
 from services.control_plane.schemas.physical_names import collision_key
+from services.control_plane.services.access import effective_policies
 from services.control_plane.services.governance_service import (
     AuthorizationDeniedError,
     ScopeValidationError,
@@ -77,12 +78,7 @@ def _context(
     epochs = uow.domains.get_domain_epochs(domains)
     active = [d for d in domains if uow.domains.get_by_id(d).is_active]
     assets = uow.data_assets.list_by_scope(active, principal.clearance)
-    subjects = (
-        principal.principal_id,
-        *principal.roles,
-        *(f"role:{role}" for role in principal.roles),
-    )
-    policies = uow.rbac_policies.list_for_principals(subjects, active)
+    policies = effective_policies(uow, principal, active)
     return PolicyCompilationContext(
         principal=principal,
         trace_id=trace_id,

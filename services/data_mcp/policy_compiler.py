@@ -92,6 +92,7 @@ def _matching(context: PolicyCompilationContext) -> tuple[RbacPolicySpec, ...]:
         policy
         for policy in context.policies
         if policy.is_active
+        and not policy.principal_match.startswith("requestable:")
         and policy.principal_match in subjects
         and policy.domain_id in context.effective_domains
     )

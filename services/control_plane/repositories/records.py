@@ -1,6 +1,7 @@
 """Versioned relational rows on the same transaction as the catalog and audit log."""
 
 from collections.abc import Callable
+from datetime import datetime
 from typing import Protocol, TypeVar
 
 from psycopg import sql
@@ -24,10 +25,31 @@ Rows = dict[tuple[str, str], VersionedRecord]
 
 
 class RecordRepository(Protocol):
+    def page(
+        self,
+        model: type[R],
+        filters: dict[str, str],
+        *,
+        after: str = "",
+        limit: int = 100,
+        unexpired_at: datetime | None = None,
+    ) -> list[R]: ...
     def find(self, model: type[R], key: str) -> R | None: ...
     def get(self, model: type[R], key: str) -> R: ...
     def add(self, item: VersionedRecord) -> None: ...
     def save(self, item: VersionedRecord) -> None: ...
+
+
+def _validate(
+    model: type[VersionedRecord], filters: dict[str, str], limit: int, at: datetime | None
+) -> None:
+    if (
+        not 1 <= limit <= 201
+        or not filters
+        or not set(filters) <= model.model_fields.keys()
+        or (at is not None and "expires_at" not in model.model_fields)
+    ):
+        raise PersistenceError("Invalid workflow page")
 
 
 class _Read:
@@ -48,6 +70,31 @@ class MemoryRecords(_Read):
     def find(self, model: type[R], key: str) -> R | None:
         result = self._current().get((model.table, key))
         return model.model_validate(result) if result is not None else None
+
+    def page(
+        self,
+        model: type[R],
+        filters: dict[str, str],
+        *,
+        after: str = "",
+        limit: int = 100,
+        unexpired_at: datetime | None = None,
+    ) -> list[R]:
+        _validate(model, filters, limit, unexpired_at)
+        rows = []
+        for (name, key), item in sorted(self._current().items()):
+            if (
+                name != model.table
+                or key <= after
+                or any(getattr(item, f) != v for f, v in filters.items())
+            ):
+                continue
+            if unexpired_at is not None and item.model_dump()["expires_at"] <= unexpired_at:
+                continue
+            rows.append(model.model_validate(item))
+            if len(rows) >= limit:
+                break
+        return rows
 
     def add(self, item: VersionedRecord) -> None:
         rows = self._current()
@@ -94,6 +141,26 @@ class PostgresRecords(_Read):
         query = sql.SQL("SELECT * FROM {} WHERE record_id=%s").format(sql.Identifier(model.table))
         rows = self._rows(query, (key,))
         return self._decode(model, rows[0]) if rows else None
+
+    def page(
+        self,
+        model: type[R],
+        filters: dict[str, str],
+        *,
+        after: str = "",
+        limit: int = 100,
+        unexpired_at: datetime | None = None,
+    ) -> list[R]:
+        _validate(model, filters, limit, unexpired_at)
+        where: list[sql.Composable] = [sql.SQL("{}=%s").format(sql.Identifier(f)) for f in filters]
+        params: list[object] = list(filters.values())
+        if unexpired_at is not None:
+            where.append(sql.SQL("expires_at>%s"))
+            params.append(unexpired_at)
+        query = sql.SQL(
+            "SELECT * FROM {} WHERE {} AND record_id>%s ORDER BY record_id LIMIT %s"
+        ).format(sql.Identifier(model.table), sql.SQL(" AND ").join(where))
+        return [self._decode(model, row) for row in self._rows(query, (*params, after, limit))]
 
     def add(self, item: VersionedRecord) -> None:
         if item.version != 1:

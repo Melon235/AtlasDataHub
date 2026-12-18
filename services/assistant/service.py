@@ -48,6 +48,7 @@ from services.control_plane.schemas.contracts import (
     SqlDecisionOutcome,
 )
 from services.control_plane.schemas.physical_names import collision_key
+from services.control_plane.services.access import permanent_policies, temporary_policies
 from services.control_plane.services.errors import AuthorizationDeniedError, ScopeValidationError
 from services.control_plane.services.governance_service import (
     ConcurrencyRetryPolicy,
@@ -98,6 +99,7 @@ class _QueryTools:
         self.target_table: str | None = None
         self.repair_binding: AssetBindingSpec | None = None
         self.catalog_epochs: dict[str, int] = {}
+        self.temporary: set[tuple[str, str]] = set()
         self.epochs: dict[str, int] | None = None
 
     def routing_catalog(self) -> tuple[CatalogRoutingEntry, ...]:
@@ -112,9 +114,9 @@ class _QueryTools:
             if not active:
                 raise AuthorizationDeniedError
             p = self.p
-            grants = u.rbac_policies.list_for_principals(
-                (p.principal_id, *p.roles, *(f"role:{role}" for role in p.roles)), active
-            )
+            temporary = temporary_policies(u, p, active)
+            grants = [*permanent_policies(u, p, active), *temporary]
+            self.temporary = {(g.domain_id, g.policy_id) for g in temporary}
             assets = {a.asset_id: a for a in u.data_assets.list_by_scope(active, p.clearance)}
             metrics = u.semantic_metrics.list_by_scope(active, p.clearance)
             names = {m.target_derived_table for m in metrics}
@@ -217,6 +219,11 @@ class _QueryTools:
                         )
             return self.entries
 
+    def grants_current(self, u: ControlPlaneUnitOfWork, domains: tuple[str, ...]) -> bool:
+        return {(g.domain_id, g.policy_id) for g in temporary_policies(u, self.p, domains)} == {
+            pair for pair in self.temporary if pair[0] in domains
+        }
+
     async def check_epochs(self) -> None:
         def current() -> bool:
             if not self.epochs:
@@ -224,8 +231,10 @@ class _QueryTools:
             with self.factory() as u:
                 u.set_read_only()
                 domains = tuple(self.epochs)
-                return u.domains.get_domain_epochs(domains) == self.epochs and all(
-                    u.domains.get_by_id(d).is_active for d in domains
+                return (
+                    self.grants_current(u, domains)
+                    and u.domains.get_domain_epochs(domains) == self.epochs
+                    and all(u.domains.get_by_id(d).is_active for d in domains)
                 )
 
         if not await asyncio.to_thread(current):
@@ -588,7 +597,7 @@ class AssistantOrchestrationService:
         if response.blocked:
             await self._append_closed(record)
             return response
-        if await self._append(record, expected_epochs=epochs):
+        if await self._append(record, expected_epochs=epochs, access=port):
             return response
         return AssistantQueryResponse(
             trace_id=trace.correlation_id,
@@ -644,18 +653,23 @@ class AssistantOrchestrationService:
         await self._append(record)
 
     async def _append(
-        self, record: AuditTraceRecord, *, expected_epochs: dict[str, int] | None = None
+        self,
+        record: AuditTraceRecord,
+        *,
+        expected_epochs: dict[str, int] | None = None,
+        access: _QueryTools | None = None,
     ) -> bool:
         def audit() -> bool:
             with self.factory() as u:
                 publish = True
                 if expected_epochs is not None:
                     try:
-                        publish = (
-                            u.domains.active_epochs_for_publication(tuple(expected_epochs))
-                            == expected_epochs
+                        publish = u.domains.active_epochs_for_publication(
+                            tuple(expected_epochs)
+                        ) == expected_epochs and (
+                            access is None or access.grants_current(u, tuple(expected_epochs))
                         )
-                    except MissingDomainEpochError:
+                    except (MissingDomainEpochError, AuthorizationDeniedError):
                         publish = False
                 audit_record = (
                     record

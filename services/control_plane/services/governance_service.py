@@ -38,6 +38,7 @@ from services.control_plane.schemas.contracts import (
     RbacPolicySpec,
     SemanticMetricSpec,
 )
+from services.control_plane.services.access import effective_policies
 from services.control_plane.services.errors import (
     AuthorizationDeniedError as AuthorizationDeniedError,
 )
@@ -209,14 +210,7 @@ def read_lineage_catalog(
             active = tuple(
                 d.domain_id for d in domains if d.is_active and d.domain_id in effective_domains
             )
-            matches = (
-                principal.principal_id,
-                *principal.roles,
-                *(f"role:{role}" for role in principal.roles),
-            )
-            policies = (
-                tuple(uow.rbac_policies.list_for_principals(matches, active)) if active else ()
-            )
+            policies = tuple(effective_policies(uow, principal, active)) if active else ()
         yield snapshot, policies
 
 

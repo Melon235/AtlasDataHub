@@ -45,6 +45,9 @@ REQUIRED = (
 )
 TABLES = {
     "account_sessions",
+    "command_receipts",
+    "command_attempts",
+    "access_cases",
     "domains",
     "data_assets",
     "asset_bindings",

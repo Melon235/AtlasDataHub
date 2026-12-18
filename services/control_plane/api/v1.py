@@ -6,6 +6,7 @@ from typing import Annotated, TypeVar
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from starlette.concurrency import run_in_threadpool
 
+from services.assistant.metering import BillingSession
 from services.assistant.service import AssistantOrchestrationService
 from services.assistant.state import AssistantQueryRequest, AssistantQueryResponse
 from services.control_plane.api.bounded import BoundedBodyRoute
@@ -61,6 +62,7 @@ def governance_router(
     get_assistant_service: Callable[[], AssistantOrchestrationService],
     *,
     recheck_session_on_publish: bool = False,
+    billing: Callable[[str | None, Principal], BillingSession] | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/api/v1")
 
@@ -106,7 +108,12 @@ def governance_router(
                 principal, trace, tuple(requested_domains or ())
             )
             raise
-        result = await get_assistant_service().query(scoped, payload, trace)
+        assistant = get_assistant_service()
+        if billing is None:
+            result = await assistant.query(scoped, payload, trace)
+        else:
+            session = billing(request.headers.get("authorization"), principal)
+            result = await assistant.query(scoped, payload, trace, billing=session)
         if recheck_session_on_publish:
             await run_in_threadpool(require_principal, request.headers.get("authorization"))
         return result

@@ -18,9 +18,11 @@ from services.assistant.llm_adapter import (
     OpenAiCompatibleSynthesizer,
     load_llm_config_from_env,
 )
+from services.assistant.metering import BillingSession
 from services.assistant.service import AssistantOrchestrationService, AssistantUnconfiguredError
 from services.control_plane.api.business import access_router
 from services.control_plane.api.jobs import jobs_router
+from services.control_plane.api.quota import quota_router
 from services.control_plane.api.reports import report_router
 from services.control_plane.api.v1 import governance_router
 from services.control_plane.auth.jwt_auth import (
@@ -62,6 +64,7 @@ from services.control_plane.services.knowledge_sync_service import (
     KnowledgeSyncService,
 )
 from services.control_plane.services.lineage_service import LineageCycleError, LineageGraphService
+from services.control_plane.services.quota import QuotaDenied, QuotaService
 from services.control_plane.services.reports import ReportService
 from services.control_plane.services.shadow_swap_service import (
     QualityGateFailedError,
@@ -167,12 +170,19 @@ def create_control_plane_app(
         _resolve_auth_service, accounts.is_revoked if accounts else None
     )
 
+    def billing(authorization: str | None, caller: Principal) -> BillingSession:
+        return BillingSession(
+            quota, lambda tx: sessions.verify_for_dispatch(tx, authorization, caller)
+        )
+
     if shared_sessions:
+        quota = QuotaService(factory)
         sessions = SharedSessions(factory, _resolve_auth_service)
         application.include_router(sessions.router())
         require_principal = sessions.require
         application.include_router(access_router(require_principal, factory))
         application.include_router(jobs_router(require_principal, factory))
+        application.include_router(quota_router(require_principal, quota))
 
     metadata_headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 
@@ -359,6 +369,7 @@ def create_control_plane_app(
             knowledge_service,
             get_assistant,
             recheck_session_on_publish=local is not None or shared_sessions,
+            billing=billing if shared_sessions else None,
         )
     )
 
@@ -369,6 +380,18 @@ def create_control_plane_app(
         )
         return JSONResponse(
             status_code=status, content={"status": "DENIED", "reason_code": exc.reason_code}
+        )
+
+    @application.exception_handler(QuotaDenied)
+    async def quota_error(_request: Request, exc: QuotaDenied) -> JSONResponse:
+        status = 503 if exc.code in {"UNCONFIGURED", "DISABLED", "POLICY_CHANGED"} else 429
+        headers = {"Cache-Control": "no-store"}
+        if exc.code in {"QUEUE_FULL", "QUEUE_TIMEOUT", "BUSY"}:
+            headers["Retry-After"] = "1"
+        return JSONResponse(
+            status_code=status,
+            headers=headers,
+            content={"status": "DENIED", "reason_code": "AI_" + exc.code},
         )
 
     @application.exception_handler(CapacityExceeded)

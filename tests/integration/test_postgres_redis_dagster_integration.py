@@ -44,6 +44,11 @@ REQUIRED = (
     "REDIS_PORT",
 )
 TABLES = {
+    "ai_quota_policies",
+    "ai_dispatch_queues",
+    "ai_quota_revisions",
+    "ai_usage_accounts",
+    "ai_charges",
     "account_sessions",
     "command_receipts",
     "command_attempts",

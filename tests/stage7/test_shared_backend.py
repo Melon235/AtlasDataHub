@@ -183,6 +183,7 @@ async def test_shared_cache_coalesces_and_rechecks_each_identity_and_epoch() -> 
 def test_revocation_while_assistant_result_is_private() -> None:
     from unittest.mock import AsyncMock, Mock
 
+    from services.assistant.metering import BillingSession
     from services.assistant.service import AssistantOrchestrationService
 
     h = Harness()
@@ -191,7 +192,9 @@ def test_revocation_while_assistant_result_is_private() -> None:
     token = "Bearer " + sessions.issue(h.principal).access_token
     other_replica = SharedSessions(h.uow, lambda: JwtAuthService(config))
 
-    async def pause(*args: object) -> dict[str, str]:
+    async def pause(*args: object, billing: BillingSession) -> dict[str, str]:
+        with h.uow() as tx:
+            billing.verify(tx)
         other_replica.logout(token)
         return {"answer_markdown": "private"}
 

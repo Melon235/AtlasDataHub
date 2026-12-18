@@ -85,6 +85,12 @@ class SharedSessions:
             raise _invalid()
         return p, row, digest
 
+    def verify_for_dispatch(
+        self, tx: ControlPlaneUnitOfWork, authorization: str | None, expected: Principal
+    ) -> None:
+        if self._current(tx, authorization)[0] != expected:
+            raise _invalid()
+
     def require(self, authorization: Bearer = None) -> Principal:
         # Reject malformed/unsigned credentials before acquiring database resources.
         self.auth().verify_user_session(authorization)

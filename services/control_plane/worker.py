@@ -8,6 +8,7 @@ from threading import Event
 from services.control_plane.database import control_uow
 from services.control_plane.repositories.errors import PersistenceError
 from services.control_plane.services.jobs import JobService, LeaseLost
+from services.control_plane.services.quota import QuotaService
 
 
 def main() -> int:
@@ -15,12 +16,14 @@ def main() -> int:
     parser.add_argument("--once", action="store_true", help="Dispatch and consume at most one job.")
     args = parser.parse_args()
     jobs = JobService(control_uow)
+    quota = QuotaService(control_uow)
     stop = Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
     while not stop.is_set():
         try:
-            active = jobs.tick()
+            swept = quota.reap_one()
+            active = jobs.tick() or swept
         except LeaseLost:
             logging.warning("Worker lease expired or task cancelled")
             active = False

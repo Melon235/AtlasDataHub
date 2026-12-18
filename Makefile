@@ -69,6 +69,9 @@ export-corpus:
 	@test -n "$(OUTPUT_DIR)" || { echo "Specify OUTPUT_DIR"; exit 2; }
 	$(UV_RUN_OFFLINE) python -m scripts.export_enterprise_corpus --output-dir "$(OUTPUT_DIR)"
 
-.PHONY: test-disposable
+.PHONY: test-backend test-disposable
+test-backend:
+	$(UV_RUN_OFFLINE) pytest -q tests/stage7 tests/stage8 tests/stage9 tests/stage10 tests/stage11
+
 test-disposable:
 	$(UV_RUN_OFFLINE) python -m scripts.run_disposable_integration

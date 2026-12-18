@@ -1,9 +1,10 @@
 name: atlas-datahub
 
-# 4-Profile Enterprise Topology (ADR-003 Pure Local Boundary — Zero External Web Search):
+# Enterprise Topology (ADR-003 Pure Local Boundary — Zero External Web Search):
 #   - core:         postgres (17.8), redis (8.2.10), control-plane, data-mcp
 #   - rag:          postgres, redis, etcd (v3.5.25), minio, milvus (v2.6.20), atlasrag-mcp
 #   - orchestrator: postgres, redis, dagster-webserver, dagster-daemon
+#   - worker:       postgres and the independent control-plane worker
 #   - full:         all services above with bounded single-host memory limits
 
 services:
@@ -75,6 +76,13 @@ services:
       ATLAS_JWT_SECRET: "${ATLAS_JWT_SECRET:?ATLAS_JWT_SECRET is required}"
       ATLAS_JWT_ISSUER: "${ATLAS_JWT_ISSUER:-atlas-control-plane}"
       ATLAS_SHARED_SESSIONS: "${ATLAS_SHARED_SESSIONS:-0}"
+      ATLAS_LLM_ENABLED: "${ATLAS_LLM_ENABLED:-false}"
+      ATLAS_LLM_ENDPOINT_URL: "${ATLAS_LLM_ENDPOINT_URL:-}"
+      ATLAS_LLM_ALLOWED_HOSTS: "${ATLAS_LLM_ALLOWED_HOSTS:-}"
+      ATLAS_LLM_MODEL: "${ATLAS_LLM_MODEL:-}"
+      ATLAS_LLM_API_KEY: "${ATLAS_LLM_API_KEY:-}"
+      ATLAS_LLM_MAX_TOKENS: "${ATLAS_LLM_MAX_TOKENS:-1024}"
+      ATLAS_LLM_PLANNER_ENABLED: "${ATLAS_LLM_PLANNER_ENABLED:-false}"
       ATLAS_DEMO_AUTH_ENABLED: "${ATLAS_DEMO_AUTH_ENABLED:-false}"
       DATA_MCP_URL: "http://data-mcp:8101/mcp"
       ATLASRAG_MCP_URL: "http://atlasrag-mcp:8102/mcp"

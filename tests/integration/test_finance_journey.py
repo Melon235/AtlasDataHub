@@ -1,0 +1,234 @@
+"""One finance employee crosses all five stages through the shared business API."""
+
+import asyncio
+import json
+import secrets
+from decimal import Decimal
+from typing import Any
+from uuid import uuid4
+
+import httpx
+import pytest
+
+from services.assistant.llm_adapter import OpenAiCompatibleLlmConfig, OpenAiCompatibleSynthesizer
+from services.assistant.service import AssistantOrchestrationService
+from services.control_plane.auth.sessions import SharedSessions
+from services.control_plane.database import control_uow
+from services.control_plane.main import create_control_plane_app
+from services.control_plane.schemas.contracts import ClearanceLevel, Principal
+from services.control_plane.services.jobs import JobService
+from services.control_plane.services.reports import ReportService
+from services.data_mcp.executor import WarehouseReadOnlyExecutor
+from services.data_mcp.server import create_data_mcp_app
+from services.data_mcp.shared_cache import RedisConnection, RedisSqlCache
+from services.mcp_clients.atlasrag_client import AtlasRagMcpClient
+from services.mcp_clients.data_mcp_client import DataMcpClient
+from services.mcp_clients.fanout import DualMcpFanOutCoordinator
+from services.orchestrator.catalog import Pipeline
+from services.orchestrator.resources import WarehouseMaterializerResource
+from tests.integration.test_monthly_reporting import publish_data
+from tests.integration.test_postgres_redis_dagster_integration import env as env
+from tests.integration.test_postgres_redis_dagster_integration import isolated as isolated
+from tests.integration.test_postgres_redis_dagster_integration import pipeline as pipeline
+from tests.integration.test_postgres_redis_dagster_integration import resource as resource
+from tests.stage5a.test_assistant import _lifespan
+from tests.stage8.test_access import COMPLIANCE, MANAGER, person
+from tests.stage10.fixtures import (
+    CLAIM,
+    HANDLER,
+    INPUT,
+    MONTH,
+    PROPOSE,
+    PUBLISHER,
+    RELEASE,
+    REVIEWER,
+    Document,
+)
+from tests.stage11.test_quota import ADMIN
+from tests.unit.test_data_mcp_tools_e2e import AUTH
+from tests.unit.test_dual_mcp_clients import DATA, MINTER, RAG
+from tests.unit.test_repositories_uow import audit, policy
+
+
+def drain() -> None:
+    worker = JobService(control_uow)
+    for _ in range(20):
+        if not worker.tick():
+            return
+    raise AssertionError("Unexpected workflow backlog")
+
+
+@pytest.mark.integration
+def test_finance_journey(
+    resource: WarehouseMaterializerResource, pipeline: Pipeline, env: dict[str, str]
+) -> None:
+    warehouse = publish_data(resource, pipeline, env)
+    asyncio.run(_reconcile(warehouse, pipeline, env))
+
+
+async def _reconcile(
+    warehouse: WarehouseReadOnlyExecutor, pipeline: Pipeline, env: dict[str, str]
+) -> None:
+    owner = person("asset_manager", "asset-owner:" + pipeline.asset.asset_id)
+    employee = person("finance_reconciliation")
+    with control_uow() as tx:
+        template = policy().model_copy(
+            update={
+                "policy_id": "temporary_refunds",
+                "principal_match": "requestable:east",
+                "max_clearance": ClearanceLevel.CONFIDENTIAL,
+                "allowed_assets": (pipeline.asset.asset_id,),
+                "row_filter_sql": "region = 'east'",
+                "denied_columns": (),
+            }
+        )
+        tx.rbac_policies.create(template, audit=audit("create_template"))
+        tx.commit()
+    sessions = SharedSessions(control_uow, lambda: MINTER)
+    actors = [employee, MANAGER, owner, COMPLIANCE, ADMIN, HANDLER, PUBLISHER, REVIEWER]
+    auth = {
+        p.principal_id: {"Authorization": "Bearer " + sessions.issue(p).access_token}
+        for p in actors
+    }
+    url = "redis://" + env["REDIS_HOST"] + ":" + env["REDIS_PORT"]
+    cache = RedisSqlCache(RedisConnection(url), secrets.token_bytes(32), "billing_" + uuid4().hex)
+    app = create_data_mcp_app(
+        AUTH, uow_factory=control_uow, warehouse_executor=warehouse, sql_cache=cache
+    )
+    cfg = OpenAiCompatibleLlmConfig(
+        enabled=True, endpoint_url="http://127.0.0.1/completions", model="local-test"
+    )
+    calls = []
+
+    def provider(req: httpx.Request) -> httpx.Response:
+        calls.append(req.headers["X-Client-Request-Id"])
+        answer = json.dumps({"answer_markdown": "请复核退款口径，依据 L1。", "web_invoked": False})
+        return httpx.Response(
+            200, json={"usage": {"total_tokens": 67}, "choices": [{"message": {"content": answer}}]}
+        )
+
+    async with (
+        _lifespan(app),
+        DataMcpClient(DATA, MINTER, transport=httpx.ASGITransport(app=app)) as data,
+        AtlasRagMcpClient(RAG, MINTER, transport=httpx.MockTransport(Document())) as rag,
+    ):
+        assistant = AssistantOrchestrationService(
+            DualMcpFanOutCoordinator(data, rag),
+            data,
+            control_uow,
+            OpenAiCompatibleSynthesizer(cfg, transport=httpx.MockTransport(provider)),
+        )
+        reports = ReportService(control_uow, lambda: (data, rag))
+        api = create_control_plane_app(
+            AUTH,
+            control_uow,
+            shared_sessions=True,
+            assistant_service=assistant,
+            report_service=reports,
+            llm_config=cfg,
+        )
+        async with (
+            _lifespan(api),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=api), base_url="http://local/api/v1/"
+            ) as client,
+        ):
+
+            async def write(p: Principal, path: str, body: dict[str, Any]) -> dict[str, Any]:
+                resp = await client.post(
+                    path, headers=auth[p.principal_id] | {"Idempotency-Key": uuid4().hex}, json=body
+                )
+                assert resp.status_code == 200
+                payload: dict[str, Any] = resp.json()
+                return payload
+
+            async def read(path: str, code: int = 200, p: Principal = employee) -> Any:
+                resp = await client.get(path, headers=auth[p.principal_id])
+                assert resp.status_code == code
+                return resp.json()
+
+            await write(
+                ADMIN,
+                "ai/quota",
+                {
+                    "expected_version": 0,
+                    "limits": {"user_tokens": 100000, "department_tokens": 200000},
+                },
+            )
+            report = (
+                "reports/" + (await write(PUBLISHER, "reports", MONTH.model_dump()))["entity_id"]
+            )
+            await read(report, 403)
+            grant = (
+                "access/requests/"
+                + (
+                    await write(
+                        employee,
+                        "access/requests",
+                        {
+                            "policy_id": template.policy_id,
+                            "duration_seconds": 3600,
+                            "reason": "核对华东退货冲减",
+                        },
+                    )
+                )["entity_id"]
+            )
+            for version, approver in enumerate((MANAGER, owner, COMPLIANCE), 1):
+                await write(
+                    approver,
+                    grant + "/decisions",
+                    {"expected_version": version, "action": "APPROVE", "reason": "核对范围及用途"},
+                )
+            assert (await read(grant))["state"] == "ACTIVE"
+            assert (await read(report))["amount_cents"] == 20000
+            ask = {
+                "question": "九月销售额和制度口径",
+                "metric_domain_id": "sales",
+                "metric_code": "revenue",
+                "sql_override": f"SELECT SUM(amount) AS value FROM {pipeline.live} WHERE report_month = '2026-09'",
+            }
+            result = await write(employee, "assistant/query", ask)
+            assert (
+                result["status"] == "OK" and Decimal(str(result["sql_panel"]["rows"][0][0])) == 200
+            )
+            assert result["conflict_alerts"] and not result["web_invoked"] and len(calls) == 1
+            assert (await read("ai/usage"))["user_spent"] == 67
+            ticket = (
+                "disputes/"
+                + (await write(employee, report + "/versions/1/disputes", INPUT.model_dump()))[
+                    "entity_id"
+                ]
+            )
+            await write(HANDLER, ticket + "/claim", CLAIM.model_dump())
+            await write(HANDLER, ticket + "/proposal", PROPOSE.model_dump())
+            proof = await read(ticket + "/evidence", p=REVIEWER)
+            await write(
+                REVIEWER,
+                ticket + "/decisions",
+                {
+                    "expected_version": 3,
+                    "verdict": "APPROVE",
+                    "reason": "退款应扣除",
+                    "evidence_digest": proof["digest"],
+                },
+            )
+            await asyncio.to_thread(drain)
+            assert (await read(ticket))["state"] == "READY"
+            assert (await read(report))["amount_cents"] == 20000
+            await write(PUBLISHER, ticket + "/release", RELEASE.model_dump())
+            await asyncio.to_thread(drain)
+            assert (await read(ticket))["state"] == "RESOLVED"
+            assert (await read(report))["amount_cents"] == 18000
+            assert (await read(report + "/versions/1"))["amount_cents"] == 20000
+            assert (
+                sum(n["kind"] == "REPORT_NOTICE" for n in await read("notices?domain=sales")) == 1
+            )
+            await write(
+                owner,
+                grant + "/decisions",
+                {"expected_version": 4, "action": "REVOKE", "reason": "核对完成"},
+            )
+            await read(report + "/versions/1", 403)
+            await read(report, 403)
+            assert (await write(employee, "assistant/query", ask))["status"] == "DENIED"
+            assert len(calls) == 1 and (await read("ai/usage"))["user_spent"] == 67

@@ -20,6 +20,7 @@ from services.control_plane.repositories.errors import (
 from services.control_plane.repositories.postgres import SqlConnection, database_errors
 from services.control_plane.schemas.jobs import Job, Outbox
 from services.control_plane.schemas.operations import VersionedRecord
+from services.control_plane.schemas.quota import Charge
 
 R = TypeVar("R", bound=VersionedRecord)
 Rows = dict[tuple[str, str], VersionedRecord]
@@ -27,6 +28,7 @@ Rows = dict[tuple[str, str], VersionedRecord]
 
 class RecordRepository(Protocol):
     def now(self) -> datetime: ...
+    def try_gate(self, key: int) -> bool: ...
     def take_due(self, model: type[R]) -> R | None: ...
     def page(
         self,
@@ -70,6 +72,11 @@ class MemoryRecords(_Read):
     def __init__(self, current: Callable[[], Rows]) -> None:
         self._current = current
 
+    def try_gate(self, key: int) -> bool:
+        # The memory UoW serializes commits through a store-wide revision.
+        self._current()
+        return True
+
     def now(self) -> datetime:
         self._current()
         return datetime.now(UTC)
@@ -78,10 +85,14 @@ class MemoryRecords(_Read):
         now = self.now()
         candidates = []
         for item in self._current().values():
-            if not isinstance(item, (Job, Outbox)) or item.table != model.table:
+            if not isinstance(item, (Job, Outbox, Charge)) or item.table != model.table:
                 continue
             if item.ready_at <= now and item.state in (
-                ("PENDING",) if isinstance(item, Outbox) else ("RUNNING", "READY", "RETRY")
+                ("PENDING",)
+                if isinstance(item, Outbox)
+                else ("WAITING", "RESERVED", "SENT")
+                if isinstance(item, Charge)
+                else ("RUNNING", "READY", "RETRY")
             ):
                 candidates.append(item)
         if not candidates:
@@ -158,6 +169,16 @@ class PostgresRecords(_Read):
         except ValidationError:
             raise PersistenceError("Invalid stored control-plane record") from None
 
+    def try_gate(self, key: int) -> bool:
+        # Nonblocking: for a contended SERIALIZABLE transaction the caller must
+        # release this snapshot before it waits and obtains a new one.
+        rows = self._rows(
+            sql.SQL("SELECT pg_try_advisory_xact_lock(%s::bigint) AS acquired").format(), (key,)
+        )
+        if len(rows) != 1 or type(rows[0]["acquired"]) is not bool:
+            raise PersistenceError("Invalid control transaction gate")
+        return bool(rows[0]["acquired"])
+
     def now(self) -> datetime:
         result = self._rows(sql.SQL("SELECT clock_timestamp() AS db_time").format(), ())[0][
             "db_time"
@@ -169,6 +190,8 @@ class PostgresRecords(_Read):
     def take_due(self, model: type[R]) -> R | None:
         if model.table == Outbox.table:
             state = sql.SQL("state='PENDING'")
+        elif model.table == Charge.table:
+            state = sql.SQL("state IN ('WAITING','RESERVED','SENT')")
         elif model.table == Job.table:
             state = sql.SQL("state IN ('READY','RETRY','RUNNING')")
         else:

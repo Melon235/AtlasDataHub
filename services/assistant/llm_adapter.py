@@ -21,6 +21,7 @@ from pydantic import (
     model_validator,
 )
 
+from services.assistant.metering import metered_call
 from services.assistant.state import AssistantExecutionOutput
 from services.assistant.synthesizer import DeterministicLocalSynthesizer, SynthesizedAnswer
 from services.control_plane.schemas.contracts import FrozenContractModel, NonBlankStr
@@ -249,8 +250,14 @@ async def _completion(
     encoded = json.dumps(body, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
     if len(encoded) > cfg.max_request_bytes:
         raise IntranetSynthesisError("INTRANET_SYNTHESIS_FAILED")
+    output_cap = (
+        cfg.max_tokens if isinstance(cfg, OpenAiCompatibleLlmConfig) else cfg.max_response_bytes
+    )
     try:
-        async with asyncio.timeout(cfg.timeout_seconds):
+        async with (
+            metered_call(cfg.model, len(encoded) + output_cap + 64) as meter,
+            asyncio.timeout(cfg.timeout_seconds) as deadline,
+        ):
             url = httpx.URL(cfg.endpoint_url)
             proxy = None
             headers = {"Accept-Encoding": "identity", "Content-Type": "application/json"}
@@ -284,6 +291,12 @@ async def _completion(
                 )
                 if isinstance(cfg, OpenAiCompatibleLlmConfig) and cfg.api_key is not None:
                     request.headers["Authorization"] = "Bearer " + cfg.api_key.get_secret_value()
+                if meter.ref:
+                    request.headers["X-Client-Request-Id"] = meter.ref
+                    # The queue has a separate database deadline. Provider time starts at dispatch.
+                    deadline.reschedule(None)
+                    await meter.mark_sending()
+                    deadline.reschedule(asyncio.get_running_loop().time() + cfg.timeout_seconds)
                 reply = await client.send(request, stream=True)
                 try:
                     if (
@@ -298,7 +311,9 @@ async def _completion(
                     await close_http_resource(reply)
             finally:
                 await close_http_resource(client)
-        return _parse(_parse(buf)["choices"][0]["message"]["content"])
+            envelope = _parse(buf)
+            meter.usage(envelope.get("usage"))
+        return _parse(envelope["choices"][0]["message"]["content"])
     except (
         McpProtocolError,
         AttributeError,

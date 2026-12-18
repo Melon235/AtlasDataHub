@@ -16,6 +16,7 @@ from services.assistant.llm_adapter import (
     OpenAiCompatibleQueryPlanner,
     OpenAiCompatibleSynthesizer,
 )
+from services.assistant.metering import BillingSession, billing_scope
 from services.assistant.planner import CatalogRoutingEntry, candidate_table, route_intent
 from services.assistant.state import (
     AssistantExecutionOutput,
@@ -30,9 +31,11 @@ from services.assistant.synthesizer import (
     DeterministicLocalSynthesizer,
     SynthesizedAnswer,
 )
+from services.control_plane.auth.jwt_auth import JwtAuthError
 from services.control_plane.repositories.errors import (
     ConcurrentWriteConflictError,
     EntityConflictError,
+    IdempotencyConflictError,
     MissingDomainEpochError,
     PersistenceError,
 )
@@ -55,6 +58,7 @@ from services.control_plane.services.governance_service import (
     _record,
     _trace,
 )
+from services.control_plane.services.quota import QuotaDenied
 from services.data_mcp.policy_compiler import (
     PolicyCompilationContext,
     asset_policies,
@@ -86,11 +90,13 @@ class _QueryTools:
         req: AssistantQueryRequest,
         trace: str,
         planner: OpenAiCompatibleQueryPlanner | None = None,
+        billing: BillingSession | None = None,
     ) -> None:
         self.fan, self.data, self.factory = coordinator, data, factory
         self.p, self.req, self.trace = principal, req, trace
         self.observed_block: Literal["TERMINAL_BLOCK", "SECURITY_BLOCKED"] | None = None
         self.planner = planner
+        self.billing = billing
         self.model_catalog: list[dict[str, Any]] = []
         self.entries: tuple[CatalogRoutingEntry, ...] = ()
         self.model_assets: dict[str, str] = {}
@@ -224,6 +230,14 @@ class _QueryTools:
             pair for pair in self.temporary if pair[0] in domains
         }
 
+    def verify_dispatch(self, u: ControlPlaneUnitOfWork) -> None:
+        if (
+            not self.epochs
+            or not self.grants_current(u, tuple(self.epochs))
+            or u.domains.get_domain_epochs(tuple(self.epochs)) != self.epochs
+        ):
+            raise AuthorizationDeniedError
+
     async def check_epochs(self) -> None:
         def current() -> bool:
             if not self.epochs:
@@ -252,7 +266,8 @@ class _QueryTools:
             return plan
         await self.check_epochs()
         try:
-            suggestion = await self.planner.plan(self.req.question, catalog)
+            with billing_scope(self.billing, self.p, self.trace, "PLAN", self.verify_dispatch):
+                suggestion = await self.planner.plan(self.req.question, catalog)
         except IntranetSynthesisError:
             await self.check_epochs()
             narrowed = self.req.model_copy(update={"requested_domains": plan.domains})
@@ -457,9 +472,12 @@ class _GuardedIntranetSynthesizer:
     async def synthesize(self, output: AssistantExecutionOutput) -> str | SynthesizedAnswer:
         await self.port.check_epochs()
         try:
-            if isinstance(self.delegate, OpenAiCompatibleSynthesizer):
-                return await self.delegate.synthesize(output, question=self.port.req.question)
-            return await self.delegate.synthesize(output)
+            with billing_scope(
+                self.port.billing, self.port.p, self.port.trace, "ANSWER", self.port.verify_dispatch
+            ):
+                if isinstance(self.delegate, OpenAiCompatibleSynthesizer):
+                    return await self.delegate.synthesize(output, question=self.port.req.question)
+                return await self.delegate.synthesize(output)
         finally:
             await self.port.check_epochs()
 
@@ -478,7 +496,12 @@ class AssistantOrchestrationService:
         self.synthesizer = synthesizer or DeterministicLocalSynthesizer()
 
     async def query(
-        self, principal: Principal, request: AssistantQueryRequest, trace_id: str | None = None
+        self,
+        principal: Principal,
+        request: AssistantQueryRequest,
+        trace_id: str | None = None,
+        *,
+        billing: BillingSession | None = None,
     ) -> AssistantQueryResponse:
         trace = _trace(trace_id)
         p = principal.model_copy(
@@ -492,6 +515,7 @@ class AssistantOrchestrationService:
             request,
             trace.correlation_id,
             self.planner,
+            billing,
         )
         state: AssistantGraphState = {
             "principal": p.model_dump(mode="json"),
@@ -529,6 +553,27 @@ class AssistantOrchestrationService:
                 }
             )
             await self._append_closed(cancelled_record)
+            raise
+        except IdempotencyConflictError:
+            # The in-flight owner may still need to append its result under the original trace.
+            duplicate = _trace(
+                f"{sha256(trace.correlation_id.encode()).hexdigest()[:24]}_duplicate_{uuid4().hex}"
+            )
+            await self._append(
+                _record(
+                    principal, "assistant_query", duplicate, tuple(port.epochs or ())
+                ).model_copy(update={"status_code": "IDEMPOTENCY_CONFLICT"})
+            )
+            raise
+        except (QuotaDenied, JwtAuthError) as admission:
+            code = (
+                "AI_" + admission.code if isinstance(admission, QuotaDenied) else "SESSION_INVALID"
+            )
+            await self._append(
+                _record(principal, "assistant_query", trace, tuple(port.epochs or ())).model_copy(
+                    update={"status_code": code}
+                )
+            )
             raise
         except (ScopeValidationError, PersistenceError) as exc:
             code = (

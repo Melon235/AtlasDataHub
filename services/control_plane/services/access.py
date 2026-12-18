@@ -21,6 +21,7 @@ from services.control_plane.schemas.workflow import (
 )
 from services.control_plane.services.commands import command, department, tenant
 from services.control_plane.services.errors import AuthorizationDeniedError
+from services.control_plane.services.jobs import access_event
 from services.control_plane.services.transactions import Factory, account_key, atomic, identity
 
 _PENDING = {"MANAGER", "OWNER", "COMPLIANCE"}
@@ -188,6 +189,7 @@ class AccessService:
                     expires_at=now + timedelta(seconds=body.duration_seconds),
                 )
                 tx.records.add(row)
+                access_event(tx, row)
                 return row
 
             return command(
@@ -265,6 +267,7 @@ class AccessService:
                     if len(active) >= 100 or any(r.asset_id == row.asset_id for r in active):
                         raise EntityConflictError
                 tx.records.save(updated)
+                access_event(tx, updated)
                 if target in ("ACTIVE", "REVOKED"):
                     tx.domains.bump_domain_epoch(row.domain_id)
                 return updated

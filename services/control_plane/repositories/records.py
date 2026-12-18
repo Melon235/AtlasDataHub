@@ -1,7 +1,7 @@
 """Versioned relational rows on the same transaction as the catalog and audit log."""
 
 from collections.abc import Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Protocol, TypeVar
 
 from psycopg import sql
@@ -18,6 +18,7 @@ from services.control_plane.repositories.errors import (
     TransactionRequiredError,
 )
 from services.control_plane.repositories.postgres import SqlConnection, database_errors
+from services.control_plane.schemas.jobs import Job, Outbox
 from services.control_plane.schemas.operations import VersionedRecord
 
 R = TypeVar("R", bound=VersionedRecord)
@@ -25,6 +26,8 @@ Rows = dict[tuple[str, str], VersionedRecord]
 
 
 class RecordRepository(Protocol):
+    def now(self) -> datetime: ...
+    def take_due(self, model: type[R]) -> R | None: ...
     def page(
         self,
         model: type[R],
@@ -66,6 +69,24 @@ class _Read:
 class MemoryRecords(_Read):
     def __init__(self, current: Callable[[], Rows]) -> None:
         self._current = current
+
+    def now(self) -> datetime:
+        self._current()
+        return datetime.now(UTC)
+
+    def take_due(self, model: type[R]) -> R | None:
+        now = self.now()
+        candidates = []
+        for item in self._current().values():
+            if not isinstance(item, (Job, Outbox)) or item.table != model.table:
+                continue
+            if item.ready_at <= now and item.state in (
+                ("PENDING",) if isinstance(item, Outbox) else ("RUNNING", "READY", "RETRY")
+            ):
+                candidates.append(item)
+        if not candidates:
+            return None
+        return model.model_validate(min(candidates, key=lambda r: (r.ready_at, r.record_id)))
 
     def find(self, model: type[R], key: str) -> R | None:
         result = self._current().get((model.table, key))
@@ -136,6 +157,27 @@ class PostgresRecords(_Read):
             return model.model_validate(row)
         except ValidationError:
             raise PersistenceError("Invalid stored control-plane record") from None
+
+    def now(self) -> datetime:
+        result = self._rows(sql.SQL("SELECT clock_timestamp() AS db_time").format(), ())[0][
+            "db_time"
+        ]
+        if not isinstance(result, datetime) or result.tzinfo is None:
+            raise PersistenceError("Control-plane clock unavailable")
+        return result
+
+    def take_due(self, model: type[R]) -> R | None:
+        if model.table == Outbox.table:
+            state = sql.SQL("state='PENDING'")
+        elif model.table == Job.table:
+            state = sql.SQL("state IN ('READY','RETRY','RUNNING')")
+        else:
+            raise PersistenceError("Not a queue")
+        query = sql.SQL(
+            "SELECT * FROM {} WHERE {} AND ready_at<=statement_timestamp() ORDER BY ready_at,record_id LIMIT 1 FOR UPDATE SKIP LOCKED"
+        ).format(sql.Identifier(model.table), state)
+        rows = self._rows(query, ())
+        return self._decode(model, rows[0]) if rows else None
 
     def find(self, model: type[R], key: str) -> R | None:
         query = sql.SQL("SELECT * FROM {} WHERE record_id=%s").format(sql.Identifier(model.table))

@@ -9,7 +9,7 @@ name: atlas-datahub
 services:
   postgres:
     image: postgres:17.8-alpine
-    profiles: ["core", "rag", "orchestrator", "full"]
+    profiles: ["core", "rag", "orchestrator", "worker", "full"]
     restart: unless-stopped
     mem_limit: 1536m
     environment:
@@ -86,6 +86,23 @@ services:
       postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+    networks:
+      - atlas_internal
+
+  worker:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.api
+    profiles: ["worker", "full"]
+    restart: unless-stopped
+    mem_limit: 384m
+    command: ["python", "-m", "services.control_plane.worker"]
+    environment:
+      CONTROL_PLANE_POSTGRES_DSN: "postgresql://${POSTGRES_USER:-atlas_admin}:${POSTGRES_PASSWORD}@postgres:5432/control_plane"
+      ATLAS_CONTROL_DB_SLOTS: "3"
+    depends_on:
+      postgres:
         condition: service_healthy
     networks:
       - atlas_internal

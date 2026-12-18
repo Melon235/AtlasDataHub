@@ -31,3 +31,7 @@ class ConcurrentWriteConflictError(EntityConflictError):
 
 class IdempotencyConflictError(EntityConflictError):
     """A trace cannot authenticate this replay."""
+
+
+class ConnectionBudgetExhausted(PersistenceError):
+    """The bounded control-plane connection queue could not admit this request."""

@@ -8,7 +8,9 @@ from services.control_plane.schemas.contracts import DomainSlug, FrozenContractM
 from services.control_plane.schemas.operations import VersionedRecord
 from services.control_plane.schemas.workflow import BusinessID, Reason
 
-JobKind = Literal["ACCESS_CHANGED", "ACCESS_EXPIRE", "QUALITY_CHECK"]
+JobKind = Literal[
+    "ACCESS_CHANGED", "ACCESS_EXPIRE", "QUALITY_CHECK", "REPORT_RECOMPUTE", "REPORT_NOTICE"
+]
 JobState = Literal[
     "PENDING", "READY", "RUNNING", "RETRY", "SUCCEEDED", "FAILED", "CANCELLED", "UNKNOWN", "BLOCKED"
 ]

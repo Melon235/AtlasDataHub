@@ -442,3 +442,14 @@ def detect_metric_conflicts(
     )
     ranks = list(ConflictSeverity)
     return tuple(sorted(alerts, key=lambda a: (-ranks.index(a.conflict_severity), a.citation_id)))
+
+
+def confirms_metric_formula(metric: SemanticMetricSpec, evidence: LocalEvidenceItem) -> bool:
+    """Require an explicit, unambiguous formula in this metric's current passage."""
+    if (
+        metric.domain_id != evidence.domain_id
+        or metric.governing_document_id != evidence.document_id
+    ):
+        return False
+    severity, _ = _classify(metric, _metric_passage(metric, evidence.content))
+    return severity == ConflictSeverity.LOW

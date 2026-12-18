@@ -21,6 +21,7 @@ from services.assistant.llm_adapter import (
 from services.assistant.service import AssistantOrchestrationService, AssistantUnconfiguredError
 from services.control_plane.api.business import access_router
 from services.control_plane.api.jobs import jobs_router
+from services.control_plane.api.reports import report_router
 from services.control_plane.api.v1 import governance_router
 from services.control_plane.auth.jwt_auth import (
     DemoTokenRequest,
@@ -33,7 +34,7 @@ from services.control_plane.auth.jwt_auth import (
     build_require_principal_dependency,
 )
 from services.control_plane.auth.sessions import SharedSessions
-from services.control_plane.database import control_uow
+from services.control_plane.database import ControlPool, control_uow
 from services.control_plane.repositories.errors import (
     EntityConflictError,
     EntityNotFoundError,
@@ -47,6 +48,7 @@ from services.control_plane.schemas.contracts import (
     McpTargetAudience,
     Principal,
 )
+from services.control_plane.services.capacity import CapacityExceeded
 from services.control_plane.services.governance_service import (
     AuthorizationDeniedError,
     ControlPlaneGovernanceService,
@@ -60,6 +62,7 @@ from services.control_plane.services.knowledge_sync_service import (
     KnowledgeSyncService,
 )
 from services.control_plane.services.lineage_service import LineageCycleError, LineageGraphService
+from services.control_plane.services.reports import ReportService
 from services.control_plane.services.shadow_swap_service import (
     QualityGateFailedError,
     ShadowSwapError,
@@ -95,6 +98,7 @@ def create_control_plane_app(
     workbench_config: WorkbenchConfig | None = None,
     workbench_stager: WorkbenchStagingController | None = None,
     assistant_service: AssistantOrchestrationService | None = None,
+    report_service: ReportService | None = None,
     llm_config: OpenAiCompatibleLlmConfig | None = None,
     rag_auth_config: JwtAuthConfig | None = None,
     shadow_swapper: WarehouseShadowSwapper | None = None,
@@ -103,19 +107,28 @@ def create_control_plane_app(
     lineage_redaction_secret: bytes | None = None,
 ) -> FastAPI:
     """Create the Control Plane FastAPI application with Fail-Closed JWT auth."""
-    clients: list[DataMcpClient | AtlasRagMcpClient] = []
+    clients: tuple[DataMcpClient, AtlasRagMcpClient] | None = None
     runtime = assistant_service
+    pool = (
+        ControlPool(os.environ["CONTROL_PLANE_POSTGRES_DSN"])
+        if shared_sessions and uow_factory is None and os.environ.get("CONTROL_PLANE_POSTGRES_DSN")
+        else None
+    )
     model_config = llm_config or load_llm_config_from_env()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        nonlocal runtime
+        nonlocal runtime, clients
+        if pool:
+            pool.open()
         try:
             yield
         finally:
-            for client in clients:
+            if pool:
+                pool.close()
+            for client in clients or ():
                 await client.aclose()
-            clients.clear()
+            clients = None
             runtime = assistant_service
 
     application = FastAPI(
@@ -148,7 +161,7 @@ def create_control_plane_app(
 
     if shared_sessions and local:
         raise ValueError("Shared API and process-local workbench require separate hosts")
-    factory = uow_factory or (unconfigured if local else control_uow)
+    factory = uow_factory or (pool.uow if pool else unconfigured if local else control_uow)
     accounts = (workbench_accounts or AccountDirectory()) if local else None
     require_principal = build_require_principal_dependency(
         _resolve_auth_service, accounts.is_revoked if accounts else None
@@ -292,9 +305,9 @@ def create_control_plane_app(
                 )
         return KnowledgeSyncService(factory, writer, runner)
 
-    def get_assistant() -> AssistantOrchestrationService:
-        nonlocal runtime
-        if runtime is None:
+    def get_clients() -> tuple[DataMcpClient, AtlasRagMcpClient]:
+        nonlocal clients
+        if clients is None:
             try:
                 data_config = McpEndpointConfig(
                     endpoint_url=f"http://127.0.0.1:{local.data_port}/mcp"
@@ -315,7 +328,18 @@ def create_control_plane_app(
             rag = AtlasRagMcpClient(
                 rag_config, JwtAuthService(rag_auth_config) if rag_auth_config else auth
             )
-            clients.extend((data, rag))
+            clients = (data, rag)
+        return clients
+
+    if shared_sessions:
+        application.include_router(
+            report_router(require_principal, report_service or ReportService(factory, get_clients))
+        )
+
+    def get_assistant() -> AssistantOrchestrationService:
+        nonlocal runtime
+        if runtime is None:
+            data, rag = get_clients()
             runtime = AssistantOrchestrationService(
                 DualMcpFanOutCoordinator(data, rag),
                 data,
@@ -345,6 +369,14 @@ def create_control_plane_app(
         )
         return JSONResponse(
             status_code=status, content={"status": "DENIED", "reason_code": exc.reason_code}
+        )
+
+    @application.exception_handler(CapacityExceeded)
+    async def overloaded(_request: Request, exc: CapacityExceeded) -> JSONResponse:
+        return JSONResponse(
+            status_code=429,
+            headers={"Retry-After": "1"},
+            content={"status": "DENIED", "reason_code": "REPORT_QUEUE_FULL"},
         )
 
     error_codes = {

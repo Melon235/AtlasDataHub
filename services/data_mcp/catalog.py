@@ -64,10 +64,12 @@ def read_policy_context(
 ) -> PolicyCompilationContext:
     with factory() as uow:
         uow.set_read_only()
-        return _context(uow, principal, trace_id, domains, max_limit, include_bindings)
+        return policy_context_in_transaction(
+            uow, principal, trace_id, domains, max_limit, include_bindings
+        )
 
 
-def _context(
+def policy_context_in_transaction(
     uow: ControlPlaneUnitOfWork,
     principal: Principal,
     trace_id: str,
@@ -185,7 +187,7 @@ def metric_definition(
     domains = _domains(principal, [domain_id])
     with factory() as uow:
         uow.set_read_only()
-        ctx = _context(uow, principal, trace_id, domains)
+        ctx = policy_context_in_transaction(uow, principal, trace_id, domains)
         metric = uow.semantic_metrics.get_by_code(domain_id, metric_code)
         if (
             not metric.is_active

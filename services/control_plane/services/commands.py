@@ -76,3 +76,7 @@ def command(
         original_trace=receipt.original_trace,
         replayed=replayed,
     )
+
+
+def has_receipt(tx: ControlPlaneUnitOfWork, p: Principal, action: str, key: str) -> bool:
+    return tx.records.find(CommandReceipt, identity(account_key(p), action, key)) is not None

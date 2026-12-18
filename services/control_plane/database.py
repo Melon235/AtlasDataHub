@@ -4,10 +4,13 @@ import os
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from threading import BoundedSemaphore
+from typing import Any
 
 import psycopg
+from psycopg_pool import ConnectionPool, PoolTimeout, TooManyRequests
 
 from services.control_plane.repositories.errors import (
+    ConnectionBudgetExhausted,
     PersistenceError,
     PersistenceNotConfiguredError,
 )
@@ -26,7 +29,7 @@ def control_uow() -> Iterator[ControlPlaneUnitOfWork]:
     if not dsn:
         raise PersistenceNotConfiguredError
     if not _slots.acquire(timeout=2):
-        raise PersistenceError("Control-plane connection budget exhausted")
+        raise ConnectionBudgetExhausted
     try:
         with closing(psycopg.connect(dsn, autocommit=False, connect_timeout=5)) as conn:
             if conn.info.dbname != "control_plane":
@@ -37,3 +40,51 @@ def control_uow() -> Iterator[ControlPlaneUnitOfWork]:
         raise PersistenceError from None
     finally:
         _slots.release()
+
+
+class ControlPool:
+    """One API lifespan owns a bounded pool. Only the UoW controls commit and rollback."""
+
+    def __init__(self, dsn: str) -> None:
+        if not dsn.strip():
+            raise PersistenceNotConfiguredError
+        self._dsn = dsn
+        self._pool: ConnectionPool[psycopg.Connection[tuple[Any, ...]]] | None = None
+
+    def open(self) -> None:
+        if self._pool is not None:
+            raise PersistenceError
+        self._pool = ConnectionPool(
+            self._dsn,
+            min_size=0,
+            max_size=_limit,
+            timeout=2,
+            max_waiting=64,
+            max_idle=60,
+            kwargs={"autocommit": False, "connect_timeout": 5},
+            open=True,
+        )
+
+    def close(self) -> None:
+        if self._pool is not None:
+            self._pool.close()
+            self._pool = None
+
+    @contextmanager
+    def uow(self) -> Iterator[ControlPlaneUnitOfWork]:
+        pool = self._pool
+        if pool is None:
+            raise PersistenceNotConfiguredError
+        try:
+            conn = pool.getconn()
+            try:
+                if conn.info.dbname != "control_plane":
+                    raise PersistenceError
+                with PostgresControlPlaneUnitOfWork(conn) as tx:
+                    yield tx
+            finally:
+                pool.putconn(conn)
+        except (PoolTimeout, TooManyRequests):
+            raise ConnectionBudgetExhausted from None
+        except psycopg.Error:
+            raise PersistenceError from None

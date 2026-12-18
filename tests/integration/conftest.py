@@ -20,5 +20,13 @@ def pytest_runtest_makereport(
                 path = str(Path("tests/integration") / Path(frame.path).name)
                 start_line = frame.lineno
                 break
-        report.longrepr = f"{path}:{(start_line or 0) + 1}: {report.when}: {call.excinfo.typename}"
+        frames = [
+            f"{Path(f.path).name} line {f.lineno + 1}"
+            for f in call.excinfo.traceback
+            if "services" in Path(f.path).parts
+        ]
+        origin = f" ({frames[-1]})" if frames else ""
+        report.longrepr = (
+            f"{path}:{(start_line or 0) + 1}: {report.when}: {call.excinfo.typename}{origin}"
+        )
     return report

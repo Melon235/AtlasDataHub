@@ -186,6 +186,23 @@ def _notify(tx: ControlPlaneUnitOfWork, job: Job) -> str:
 
 
 def _builtin(tx: ControlPlaneUnitOfWork, job: Job) -> str:
+    if job.kind == "REPORT_RECOMPUTE":
+        from services.control_plane.services.report_work import recompute
+
+        return recompute(tx, job)
+    if job.kind == "REPORT_NOTICE":
+        from services.control_plane.schemas.reports import Submission, Ticket
+        from services.control_plane.services.report_work import subscriber_id
+
+        ticket = tx.records.get(Ticket, job.subject)
+        if (
+            ticket.version != job.subject_version
+            or ticket.domain_id != job.domain_id
+            or ticket.tenant != job.tenant
+            or not tx.records.find(Submission, subscriber_id(job.subject, job.owner))
+        ):
+            raise JobRejected("STALE_INPUT")
+        return _notify(tx, job)
     if job.kind == "QUALITY_CHECK":
         asset = tx.data_assets.get_by_id(job.subject)
         if not asset.is_active or asset.domain_id != job.domain_id:
@@ -457,6 +474,10 @@ class JobService:
                 ready_at=tx.records.now() + timedelta(seconds=2 ** (row.attempts - 1)),
             )
             tx.records.save(updated)
+            if row.kind == "REPORT_RECOMPUTE" and state == "BLOCKED":
+                from services.control_plane.services.report_work import stale
+
+                stale(tx, row)
             _log(tx, updated, "job_failed")
             return updated
 

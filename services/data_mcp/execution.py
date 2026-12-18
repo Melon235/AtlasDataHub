@@ -26,6 +26,7 @@ from services.control_plane.schemas.contracts import (
     Principal,
     SqlDecisionOutcome,
 )
+from services.control_plane.services.transactions import atomic
 from services.data_mcp.cache import (
     InMemorySqlCache,
     ScopedSingleFlight,
@@ -49,6 +50,7 @@ from services.data_mcp.policy_compiler import (
     PolicyCompiler,
     build_sql_decision_audit,
 )
+from services.data_mcp.shared_cache import RedisSqlCache
 
 P = ParamSpec("P")
 T = TypeVar("T")
@@ -198,7 +200,7 @@ class GovernedSqlExecutionEngine:
         self,
         uow_factory: Callable[[], AbstractContextManager[ControlPlaneUnitOfWork]],
         executor: WarehouseReadOnlyExecutor,
-        cache: SqlCacheBackend | None = None,
+        cache: SqlCacheBackend | RedisSqlCache | None = None,
         config: ExecutionEngineConfig | None = None,
     ) -> None:
         self._uow_factory = uow_factory
@@ -226,9 +228,7 @@ class GovernedSqlExecutionEngine:
         audit = build_sql_decision_audit(
             query.decision, query.context, created_at=datetime.now(UTC)
         )
-        with self._uow_factory() as uow:
-            uow.audit_traces.append(audit)
-            uow.commit()
+        atomic(self._uow_factory, lambda uow: uow.audit_traces.append(audit))
 
     async def _fence(self, query: _Query) -> None:
         ctx = query.context
@@ -295,6 +295,11 @@ class GovernedSqlExecutionEngine:
         key = build_scoped_sql_cache_key(query.context, decision.compiled_sql)
 
         async def miss() -> tuple[WarehouseQueryResult, CacheStatus]:
+            if isinstance(self._cache, RedisSqlCache):
+                value, hit = await self._cache.fill(
+                    key, self.config.cache_ttl_seconds, lambda: self._read(query)
+                )
+                return value, "HIT" if hit else "MISS"
             # Close the interval between the first lookup and joining a flight.
             existing = await self._cache.get(key)
             if existing is not None:

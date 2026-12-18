@@ -30,6 +30,7 @@ from services.control_plane.repositories.governance import (
 )
 from services.control_plane.repositories.idempotency import IdempotencyRecord, checked_record
 from services.control_plane.repositories.protocols import ControlPlaneUnitOfWork
+from services.control_plane.repositories.records import MemoryRecords, Rows
 from services.control_plane.schemas.contracts import (
     AssetBindingSpec,
     AssetQualitySnapshot,
@@ -45,6 +46,7 @@ from services.control_plane.schemas.physical_names import collision_key
 
 @dataclass
 class _State:
+    records: Rows = field(default_factory=dict)
     domains: dict[str, DomainSpec] = field(default_factory=dict)
     assets: dict[str, DataAssetSpec] = field(default_factory=dict)
     bindings: dict[str, AssetBindingSpec] = field(default_factory=dict)
@@ -59,6 +61,7 @@ class _State:
         # frozen contracts containing only scalars and tuples of frozen values.
         # Idempotency responses also contain JSON dictionaries and lists.
         return _State(
+            records=self.records.copy(),
             domains=self.domains.copy(),
             assets=self.assets.copy(),
             bindings=self.bindings.copy(),
@@ -496,6 +499,7 @@ class InMemoryControlPlaneUnitOfWork(ControlPlaneUnitOfWork):
         self._read_only = False
         self._session = session
         self.domains = _Domains(session)
+        self.records = MemoryRecords(lambda: session.state.records)
         self.data_assets = _Assets(session)
         self.asset_bindings = _Bindings(session)
         self.semantic_metrics = _Metrics(session)

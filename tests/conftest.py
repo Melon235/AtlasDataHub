@@ -11,5 +11,10 @@ def pytest_configure(config: pytest.Config) -> None:
     env = pytest.MonkeyPatch()
     config.add_cleanup(env.undo)
     for name in tuple(os.environ):
-        if name.startswith("ATLAS_LLM_") or name in {"DATA_MCP_URL", "ATLASRAG_MCP_URL"}:
+        if name.startswith(("ATLAS_LLM_", "ATLAS_SQL_")) or name in {
+            "DATA_MCP_URL",
+            "ATLASRAG_MCP_URL",
+            "ATLAS_SHARED_SESSIONS",
+            "ATLAS_CONTROL_DB_SLOTS",
+        }:
             env.delenv(name)

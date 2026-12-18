@@ -5,6 +5,7 @@ from types import TracebackType
 from typing import Protocol, Self, TypeVar
 
 from services.control_plane.repositories.idempotency import IdempotencyRecord
+from services.control_plane.repositories.records import RecordRepository
 from services.control_plane.schemas.contracts import (
     AssetBindingSpec,
     AssetQualitySnapshot,
@@ -122,6 +123,7 @@ class AuditTraceRepository(Protocol):
 
 
 class ControlPlaneUnitOfWork(Protocol):
+    records: RecordRepository
     domains: DomainRepository
     data_assets: DataAssetRepository
     asset_bindings: AssetBindingRepository

@@ -3,6 +3,7 @@ from typing import Any
 
 from fastapi import HTTPException, Request, Response
 from fastapi.routing import APIRoute
+from starlette.concurrency import run_in_threadpool
 from starlette.types import Message
 
 
@@ -20,7 +21,7 @@ class BoundedBodyRoute(APIRoute):
 
         async def guarded(req: Request) -> Response:
             # FastAPI normally buffers and parses the body before running dependencies.
-            self.authorize_body(req)
+            await run_in_threadpool(self.authorize_body, req)
             length = req.headers.get("content-length")
             if length is not None and (
                 not length.isascii()

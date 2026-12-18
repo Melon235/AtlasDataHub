@@ -44,6 +44,7 @@ REQUIRED = (
     "REDIS_PORT",
 )
 TABLES = {
+    "account_sessions",
     "domains",
     "data_assets",
     "asset_bindings",

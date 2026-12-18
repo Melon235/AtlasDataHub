@@ -23,6 +23,7 @@ from services.control_plane.repositories.postgres import (
     database_errors,
 )
 from services.control_plane.repositories.protocols import ControlPlaneUnitOfWork
+from services.control_plane.repositories.records import PostgresRecords
 
 
 class TransactionConnection(SqlConnection, Protocol):
@@ -60,6 +61,7 @@ class PostgresControlPlaneUnitOfWork(ControlPlaneUnitOfWork):
 
     def _bind(self) -> None:
         self._lease = _Lease(self._connection)
+        self.records = PostgresRecords(self._lease)
         self.domains = PostgresDomainRepository(self._lease)
         self.data_assets = PostgresDataAssetRepository(self._lease)
         self.asset_bindings = PostgresAssetBindingRepository(self._lease)

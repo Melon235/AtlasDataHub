@@ -7,8 +7,8 @@ Strictly enforces zero-trust service-to-service authentication (`aud="atlas-data
 import asyncio
 import json
 import os
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from contextlib import asynccontextmanager, closing, contextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from functools import partial
 from typing import Any
@@ -26,14 +26,13 @@ from services.control_plane.auth.jwt_auth import (
     JwtAuthService,
     VerifiedMcpCallContext,
 )
+from services.control_plane.database import control_uow
 from services.control_plane.repositories.errors import (
     EntityNotFoundError,
     MissingDomainEpochError,
     PersistenceError,
     PersistenceNotConfiguredError,
 )
-from services.control_plane.repositories.protocols import ControlPlaneUnitOfWork
-from services.control_plane.repositories.uow import PostgresControlPlaneUnitOfWork
 from services.control_plane.schemas.contracts import McpTargetAudience
 from services.control_plane.services.governance_service import (
     AuthorizationDeniedError,
@@ -55,6 +54,7 @@ from services.data_mcp.executor import (
     WarehouseExecutionError,
     WarehouseReadOnlyExecutor,
 )
+from services.data_mcp.shared_cache import RedisSqlCache
 
 _verified_mcp_context_var: ContextVar[VerifiedMcpCallContext | None] = ContextVar(
     "atlas_data_mcp_verified_context",
@@ -195,21 +195,6 @@ async def _send_json_denial(
     )
 
 
-@contextmanager
-def _control_uow() -> Iterator[ControlPlaneUnitOfWork]:
-    dsn = os.environ.get("CONTROL_PLANE_POSTGRES_DSN", "").strip()
-    if not dsn:
-        raise PersistenceNotConfiguredError()
-    try:
-        with closing(psycopg.connect(dsn, autocommit=False, connect_timeout=5)) as conn:
-            if conn.info.dbname != "control_plane":
-                raise PersistenceError()
-            with PostgresControlPlaneUnitOfWork(conn) as uow:
-                yield uow
-    except psycopg.Error:
-        raise PersistenceError() from None
-
-
 class _WarehouseUnconfigured(WarehouseExecutionError):
     reason_code = "WAREHOUSE_UNCONFIGURED"
 
@@ -241,12 +226,12 @@ class _ToolRuntime:
         self,
         uow_factory: catalog.UowFactory | None = None,
         warehouse_executor: WarehouseReadOnlyExecutor | None = None,
-        sql_cache: SqlCacheBackend | None = None,
+        sql_cache: SqlCacheBackend | RedisSqlCache | None = None,
         execution_config: ExecutionEngineConfig | None = None,
         lineage_redaction_secret: bytes | None = None,
         show_local_query_plan: bool = False,
     ) -> None:
-        self.uow = uow_factory if uow_factory is not None else _control_uow
+        self.uow = uow_factory if uow_factory is not None else control_uow
         self.lineage = LineageGraphService(redaction_secret=lineage_redaction_secret)
         self.uses_warehouse_dsn = warehouse_executor is None
         self.show_local_query_plan = show_local_query_plan and not self.uses_warehouse_dsn
@@ -473,7 +458,7 @@ def create_data_mcp_app(
     *,
     uow_factory: catalog.UowFactory | None = None,
     warehouse_executor: WarehouseReadOnlyExecutor | None = None,
-    sql_cache: SqlCacheBackend | None = None,
+    sql_cache: SqlCacheBackend | RedisSqlCache | None = None,
     execution_config: ExecutionEngineConfig | None = None,
     lineage_redaction_secret: bytes | None = None,
     show_local_query_plan: bool = False,
@@ -499,6 +484,8 @@ def create_data_mcp_app(
                 yield
             finally:
                 await runtime.shutdown()
+                if isinstance(sql_cache, RedisSqlCache):
+                    await sql_cache.aclose()
 
     streamable_app.router.lifespan_context = lifespan
 
@@ -513,4 +500,11 @@ def create_data_mcp_app(
     )
 
 
-app = create_data_mcp_app()
+app = create_data_mcp_app(
+    sql_cache=RedisSqlCache.from_env(),
+    execution_config=ExecutionEngineConfig(
+        global_max_concurrency=int(os.getenv("ATLAS_SQL_SLOTS", "16")),
+        per_principal_max_concurrency=int(os.getenv("ATLAS_SQL_USER_SLOTS", "4")),
+        queue_wait_timeout_seconds=float(os.getenv("ATLAS_SQL_QUEUE_SECONDS", "0.5")),
+    ),
+)

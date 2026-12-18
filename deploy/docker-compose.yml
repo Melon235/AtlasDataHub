@@ -53,7 +53,9 @@ services:
       - atlas_internal
 
   control-plane:
-    image: python:3.11-slim
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.api
     profiles: ["core", "full"]
     restart: unless-stopped
     mem_limit: 512m
@@ -65,17 +67,20 @@ services:
       - 0.0.0.0
       - --port
       - "8100"
+      - --workers
+      - "${CONTROL_PLANE_WORKERS:-1}"
     environment:
       CONTROL_PLANE_POSTGRES_DSN: "postgresql://${POSTGRES_USER:-atlas_admin}:${POSTGRES_PASSWORD}@postgres:5432/control_plane"
+      ATLAS_CONTROL_DB_SLOTS: "${ATLAS_CONTROL_DB_SLOTS:-10}"
       ATLAS_JWT_SECRET: "${ATLAS_JWT_SECRET:?ATLAS_JWT_SECRET is required}"
       ATLAS_JWT_ISSUER: "${ATLAS_JWT_ISSUER:-atlas-control-plane}"
+      ATLAS_SHARED_SESSIONS: "${ATLAS_SHARED_SESSIONS:-0}"
       ATLAS_DEMO_AUTH_ENABLED: "${ATLAS_DEMO_AUTH_ENABLED:-false}"
       DATA_MCP_URL: "http://data-mcp:8101/mcp"
       ATLASRAG_MCP_URL: "http://atlasrag-mcp:8102/mcp"
     ports:
       - "${ATLAS_BIND_HOST:-127.0.0.1}:${CONTROL_PLANE_PORT:-8100}:8100"
     volumes:
-      - ..:/workspace:ro
       - shared_knowledge:/var/lib/atlas/shared_knowledge
     depends_on:
       postgres:
@@ -86,7 +91,9 @@ services:
       - atlas_internal
 
   data-mcp:
-    image: python:3.11-slim
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.api
     profiles: ["core", "full"]
     restart: unless-stopped
     mem_limit: 512m
@@ -98,16 +105,25 @@ services:
       - 0.0.0.0
       - --port
       - "8101"
+      - --workers
+      - "${DATA_MCP_WORKERS:-1}"
     environment:
+      ATLAS_SQL_CACHE_REDIS_URL: "${ATLAS_SQL_CACHE_REDIS_URL:-}"
+      ATLAS_SQL_CACHE_KEY: "${ATLAS_SQL_CACHE_KEY:-}"
+      ATLAS_SQL_CACHE_NAMESPACE: "${ATLAS_SQL_CACHE_NAMESPACE:-}"
+      ATLAS_SQL_SLOTS: "${ATLAS_SQL_SLOTS:-16}"
+      ATLAS_SQL_USER_SLOTS: "${ATLAS_SQL_USER_SLOTS:-4}"
+      ATLAS_SQL_QUEUE_SECONDS: "${ATLAS_SQL_QUEUE_SECONDS:-0.5}"
       WAREHOUSE_RO_POSTGRES_DSN: "postgresql://warehouse_ro:${WAREHOUSE_RO_PASSWORD}@postgres:5432/warehouse"
       CONTROL_PLANE_POSTGRES_DSN: "postgresql://${POSTGRES_USER:-atlas_admin}:${POSTGRES_PASSWORD}@postgres:5432/control_plane"
+      ATLAS_CONTROL_DB_SLOTS: "${ATLAS_CONTROL_DB_SLOTS:-10}"
       ATLAS_JWT_SECRET: "${ATLAS_JWT_SECRET:?ATLAS_JWT_SECRET is required}"
       ATLAS_JWT_ISSUER: "${ATLAS_JWT_ISSUER:-atlas-control-plane}"
     ports:
       - "${ATLAS_BIND_HOST:-127.0.0.1}:${DATA_MCP_PORT:-8101}:8101"
-    volumes:
-      - ..:/workspace:ro
     depends_on:
+      redis:
+        condition: service_healthy
       postgres:
         condition: service_healthy
     networks:

@@ -1,8 +1,8 @@
 """AtlasDataHub Control Plane FastAPI skeleton (`/healthz`, `/api/auth/demo-token`, internal JWT)."""
 
 import os
-from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import AbstractContextManager, asynccontextmanager, closing, contextmanager
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractContextManager, asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -30,6 +30,8 @@ from services.control_plane.auth.jwt_auth import (
     TokenResponse,
     build_require_principal_dependency,
 )
+from services.control_plane.auth.sessions import SharedSessions
+from services.control_plane.database import control_uow
 from services.control_plane.repositories.errors import (
     EntityConflictError,
     EntityNotFoundError,
@@ -38,7 +40,6 @@ from services.control_plane.repositories.errors import (
     PersistenceError,
 )
 from services.control_plane.repositories.protocols import ControlPlaneUnitOfWork
-from services.control_plane.repositories.uow import PostgresControlPlaneUnitOfWork
 from services.control_plane.schemas.contracts import (
     FrozenContractModel,
     McpTargetAudience,
@@ -87,6 +88,7 @@ def create_control_plane_app(
     uow_factory: Callable[[], AbstractContextManager[ControlPlaneUnitOfWork]] | None = None,
     *,
     workbench_enabled: bool = False,
+    shared_sessions: bool = False,
     workbench_accounts: AccountDirectory | None = None,
     workbench_config: WorkbenchConfig | None = None,
     workbench_stager: WorkbenchStagingController | None = None,
@@ -138,10 +140,22 @@ def create_control_plane_app(
         if auth_config is None or rag_auth_config is None:
             raise PersistenceNotConfiguredError
         auth_config.require_separate_key(rag_auth_config.signing_secret.encode())
+
+    def unconfigured() -> AbstractContextManager[ControlPlaneUnitOfWork]:
+        raise PersistenceNotConfiguredError
+
+    if shared_sessions and local:
+        raise ValueError("Shared API and process-local workbench require separate hosts")
+    factory = uow_factory or (unconfigured if local else control_uow)
     accounts = (workbench_accounts or AccountDirectory()) if local else None
     require_principal = build_require_principal_dependency(
         _resolve_auth_service, accounts.is_revoked if accounts else None
     )
+
+    if shared_sessions:
+        sessions = SharedSessions(factory, _resolve_auth_service)
+        application.include_router(sessions.router())
+        require_principal = sessions.require
 
     metadata_headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 
@@ -181,7 +195,7 @@ def create_control_plane_app(
     async def healthz() -> HealthzResponse:
         return HealthzResponse()
 
-    if not local:
+    if not local and not shared_sessions:
 
         @application.post("/api/auth/demo-token", response_model=TokenResponse)
         async def issue_demo_token(
@@ -197,7 +211,7 @@ def create_control_plane_app(
     ) -> Principal:
         return principal
 
-    if local:
+    if local or shared_sessions:
 
         @application.post("/api/auth/internal-mcp-token")
         def internal_token_unavailable(
@@ -225,23 +239,6 @@ def create_control_plane_app(
                 ttl_seconds=request_body.ttl_seconds,
             )
 
-    @contextmanager
-    def control_uow() -> Iterator[ControlPlaneUnitOfWork]:
-        if local:
-            raise PersistenceNotConfiguredError
-        dsn = os.environ.get("CONTROL_PLANE_POSTGRES_DSN", "").strip()
-        if not dsn:
-            raise PersistenceNotConfiguredError
-        try:
-            with closing(psycopg.connect(dsn, autocommit=False, connect_timeout=5)) as conn:
-                if conn.info.dbname != "control_plane":
-                    raise PersistenceError
-                with PostgresControlPlaneUnitOfWork(conn) as uow:
-                    yield uow
-        except psycopg.Error:
-            raise PersistenceError from None
-
-    factory = control_uow if uow_factory is None else uow_factory
     if local and accounts:
         from services.workbench.router import workbench_router
 
@@ -333,7 +330,7 @@ def create_control_plane_app(
             swap_service,
             knowledge_service,
             get_assistant,
-            recheck_session_on_publish=local is not None,
+            recheck_session_on_publish=local is not None or shared_sessions,
         )
     )
 
@@ -392,4 +389,7 @@ def create_control_plane_app(
     return application
 
 
-app = create_control_plane_app()
+_mode = os.getenv("ATLAS_SHARED_SESSIONS", "0")
+if _mode not in {"0", "1"}:
+    raise ValueError("ATLAS_SHARED_SESSIONS must be 0 or 1")
+app = create_control_plane_app(shared_sessions=_mode == "1")

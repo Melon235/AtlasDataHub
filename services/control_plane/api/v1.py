@@ -4,6 +4,7 @@ from collections.abc import Callable
 from typing import Annotated, TypeVar
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from starlette.concurrency import run_in_threadpool
 
 from services.assistant.service import AssistantOrchestrationService
 from services.assistant.state import AssistantQueryRequest, AssistantQueryResponse
@@ -107,7 +108,7 @@ def governance_router(
             raise
         result = await get_assistant_service().query(scoped, payload, trace)
         if recheck_session_on_publish:
-            require_principal(request.headers.get("authorization"))
+            await run_in_threadpool(require_principal, request.headers.get("authorization"))
         return result
 
     def ingest_writer(principal: Caller) -> Principal:

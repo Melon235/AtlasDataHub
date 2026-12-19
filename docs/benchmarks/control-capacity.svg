@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="580" viewBox="0 0 1160 580" role="img" aria-labelledby="title desc">
+<title id="title">API capacity at fixed resources</title>
+<desc id="desc">Median correct responses per second and combined rejection rate across three runs, for one, two and four API processes. Each process group has a total of twelve control database slots.</desc>
+<rect width="1160" height="580" rx="16" fill="#f6f8fa"/>
+<g font-family="DejaVu Sans,Arial,sans-serif">
+<text x="36.00" y="45.00" font-size="28" fill="#132c46" font-weight="bold" text-anchor="start">Monthly reporting under load</text>
+<text x="36.00" y="75.00" font-size="15" fill="#53677c" font-weight="normal" text-anchor="start">80% report reads  /  20% governed queries     ·     16 HTTP slots, 8 query slots and 12 API database connections in total</text>
+<text x="36.00" y="112.00" font-size="14" fill="#132c46" font-weight="bold" text-anchor="start">API processes</text>
+<rect x="176.00" y="99.00" width="14.00" height="14.00" fill="#3158a0" rx="3"/>
+<text x="197.00" y="112.00" font-size="15" fill="#132c46" font-weight="bold" text-anchor="start">1</text>
+<rect x="259.00" y="99.00" width="14.00" height="14.00" fill="#0e837b" rx="3"/>
+<text x="280.00" y="112.00" font-size="15" fill="#132c46" font-weight="bold" text-anchor="start">2</text>
+<rect x="342.00" y="99.00" width="14.00" height="14.00" fill="#b25428" rx="3"/>
+<text x="363.00" y="112.00" font-size="15" fill="#132c46" font-weight="bold" text-anchor="start">4</text>
+<text x="1126.00" y="112.00" font-size="14" fill="#53677c" font-weight="normal" text-anchor="end">3 rotated runs    ·    15 s per window    ·    20,250 planned requests</text>
+<rect x="26.00" y="135.00" width="540.00" height="370.00" fill="#fff" rx="12"/>
+<text x="48.00" y="168.00" font-size="20" fill="#132c46" font-weight="bold" text-anchor="start">Correct responses / s</text>
+<text x="48.00" y="192.00" font-size="13" fill="#53677c" font-weight="normal" text-anchor="start">Median of three windows, including the final drain</text>
+<text x="67.00" y="445.00" font-size="12" fill="#53677c" font-weight="normal" text-anchor="end">0</text>
+<rect x="75.00" y="441.00" width="476.00" height="1.00" fill="#8899a9" rx="0"/>
+<text x="67.00" y="397.00" font-size="12" fill="#53677c" font-weight="normal" text-anchor="end">15</text>
+<rect x="75.00" y="393.00" width="476.00" height="1.00" fill="#d5dfe7" rx="0"/>
+<text x="67.00" y="349.00" font-size="12" fill="#53677c" font-weight="normal" text-anchor="end">30</text>
+<rect x="75.00" y="345.00" width="476.00" height="1.00" fill="#d5dfe7" rx="0"/>
+<text x="67.00" y="301.00" font-size="12" fill="#53677c" font-weight="normal" text-anchor="end">45</text>
+<rect x="75.00" y="297.00" width="476.00" height="1.00" fill="#d5dfe7" rx="0"/>
+<text x="67.00" y="253.00" font-size="12" fill="#53677c" font-weight="normal" text-anchor="end">60</text>
+<rect x="75.00" y="249.00" width="476.00" height="1.00" fill="#d5dfe7" rx="0"/>
+<text x="134.50" y="465.00" font-size="14" fill="#132c46" font-weight="bold" text-anchor="middle">15</text>
+<rect x="85.50" y="393.00" width="26.00" height="48.00" fill="#3158a0" rx="2"/>
+<text x="98.50" y="386.00" font-size="11" fill="#3158a0" font-weight="bold" text-anchor="middle">15.0</text>
+<rect x="121.50" y="393.00" width="26.00" height="48.00" fill="#0e837b" rx="2"/>
+<text x="134.50" y="386.00" font-size="11" fill="#0e837b" font-weight="bold" text-anchor="middle">15.0</text>
+<rect x="157.50" y="393.00" width="26.00" height="48.00" fill="#b25428" rx="2"/>
+<text x="170.50" y="386.00" font-size="11" fill="#b25428" font-weight="bold" text-anchor="middle">15.0</text>
+<text x="253.50" y="465.00" font-size="14" fill="#132c46" font-weight="bold" text-anchor="middle">30</text>
+<rect x="204.50" y="363.11" width="26.00" height="77.89" fill="#3158a0" rx="2"/>
+<text x="217.50" y="356.11" font-size="11" fill="#3158a0" font-weight="bold" text-anchor="middle">24.3</text>
+<rect x="240.50" y="346.02" width="26.00" height="94.98" fill="#0e837b" rx="2"/>
+<text x="253.50" y="339.02" font-size="11" fill="#0e837b" font-weight="bold" text-anchor="middle">29.7</text>
+<rect x="276.50" y="345.77" width="26.00" height="95.23" fill="#b25428" rx="2"/>
+<text x="289.50" y="338.77" font-size="11" fill="#b25428" font-weight="bold" text-anchor="middle">29.8</text>
+<text x="372.50" y="465.00" font-size="14" fill="#132c46" font-weight="bold" text-anchor="middle">45</text>
+<rect x="323.50" y="363.11" width="26.00" height="77.89" fill="#3158a0" rx="2"/>
+<text x="336.50" y="356.11" font-size="11" fill="#3158a0" font-weight="bold" text-anchor="middle">24.3</text>
+<rect x="359.50" y="315.98" width="26.00" height="125.02" fill="#0e837b" rx="2"/>
+<text x="372.50" y="308.98" font-size="11" fill="#0e837b" font-weight="bold" text-anchor="middle">39.1</text>
+<rect x="395.50" y="299.66" width="26.00" height="141.34" fill="#b25428" rx="2"/>
+<text x="408.50" y="292.66" font-size="11" fill="#b25428" font-weight="bold" text-anchor="middle">44.2</text>
+<text x="491.50" y="465.00" font-size="14" fill="#132c46" font-weight="bold" text-anchor="middle">60</text>
+<rect x="442.50" y="364.55" width="26.00" height="76.45" fill="#3158a0" rx="2"/>
+<text x="455.50" y="357.55" font-size="11" fill="#3158a0" font-weight="bold" text-anchor="middle">23.9</text>
+<rect x="478.50" y="306.09" width="26.00" height="134.91" fill="#0e837b" rx="2"/>
+<text x="491.50" y="299.09" font-size="11" fill="#0e837b" font-weight="bold" text-anchor="middle">42.2</text>
+<rect x="514.50" y="273.74" width="26.00" height="167.26" fill="#b25428" rx="2"/>
+<text x="527.50" y="266.74" font-size="11" fill="#b25428" font-weight="bold" text-anchor="middle">52.3</text>
+<text x="313.00" y="489.00" font-size="13" fill="#53677c" font-weight="normal" text-anchor="middle">Planned arrivals / s</text>
+<rect x="594.00" y="135.00" width="540.00" height="370.00" fill="#fff" rx="12"/>
+<text x="616.00" y="168.00" font-size="20" fill="#132c46" font-weight="bold" text-anchor="start">Rejected at admission</text>
+<text x="616.00" y="192.00" font-size="13" fill="#53677c" font-weight="normal" text-anchor="start">HTTP 429 as a share of all planned arrivals in three windows</text>
+<text x="635.00" y="445.00" font-size="12" fill="#53677c" font-weight="normal" text-anchor="end">0%</text>
+<rect x="643.00" y="441.00" width="476.00" height="1.00" fill="#8899a9" rx="0"/>
+<text x="635.00" y="397.00" font-size="12" fill="#53677c" font-weight="normal" text-anchor="end">25%</text>
+<rect x="643.00" y="393.00" width="476.00" height="1.00" fill="#d5dfe7" rx="0"/>
+<text x="635.00" y="349.00" font-size="12" fill="#53677c" font-weight="normal" text-anchor="end">50%</text>
+<rect x="643.00" y="345.00" width="476.00" height="1.00" fill="#d5dfe7" rx="0"/>
+<text x="635.00" y="301.00" font-size="12" fill="#53677c" font-weight="normal" text-anchor="end">75%</text>
+<rect x="643.00" y="297.00" width="476.00" height="1.00" fill="#d5dfe7" rx="0"/>
+<text x="635.00" y="253.00" font-size="12" fill="#53677c" font-weight="normal" text-anchor="end">100%</text>
+<rect x="643.00" y="249.00" width="476.00" height="1.00" fill="#d5dfe7" rx="0"/>
+<text x="702.50" y="465.00" font-size="14" fill="#132c46" font-weight="bold" text-anchor="middle">15</text>
+<text x="666.50" y="434.00" font-size="11" fill="#3158a0" font-weight="bold" text-anchor="middle">0</text>
+<text x="702.50" y="434.00" font-size="11" fill="#0e837b" font-weight="bold" text-anchor="middle">0</text>
+<text x="738.50" y="434.00" font-size="11" fill="#b25428" font-weight="bold" text-anchor="middle">0</text>
+<text x="821.50" y="465.00" font-size="14" fill="#132c46" font-weight="bold" text-anchor="middle">30</text>
+<rect x="772.50" y="412.13" width="26.00" height="28.87" fill="#3158a0" rx="2"/>
+<text x="785.50" y="405.13" font-size="11" fill="#3158a0" font-weight="bold" text-anchor="middle">15.0</text>
+<rect x="808.50" y="439.15" width="26.00" height="1.85" fill="#0e837b" rx="2"/>
+<text x="821.50" y="432.15" font-size="11" fill="#0e837b" font-weight="bold" text-anchor="middle">1.0</text>
+<text x="857.50" y="434.00" font-size="11" fill="#b25428" font-weight="bold" text-anchor="middle">0</text>
+<text x="940.50" y="465.00" font-size="14" fill="#132c46" font-weight="bold" text-anchor="middle">45</text>
+<rect x="891.50" y="356.33" width="26.00" height="84.67" fill="#3158a0" rx="2"/>
+<text x="904.50" y="349.33" font-size="11" fill="#3158a0" font-weight="bold" text-anchor="middle">44.1</text>
+<rect x="927.50" y="418.91" width="26.00" height="22.09" fill="#0e837b" rx="2"/>
+<text x="940.50" y="411.91" font-size="11" fill="#0e837b" font-weight="bold" text-anchor="middle">11.5</text>
+<rect x="963.50" y="436.83" width="26.00" height="4.17" fill="#b25428" rx="2"/>
+<text x="976.50" y="429.83" font-size="11" fill="#b25428" font-weight="bold" text-anchor="middle">2.2</text>
+<text x="1059.50" y="465.00" font-size="14" fill="#132c46" font-weight="bold" text-anchor="middle">60</text>
+<rect x="1010.50" y="329.64" width="26.00" height="111.36" fill="#3158a0" rx="2"/>
+<text x="1023.50" y="322.64" font-size="11" fill="#3158a0" font-weight="bold" text-anchor="middle">58.0</text>
+<rect x="1046.50" y="384.25" width="26.00" height="56.75" fill="#0e837b" rx="2"/>
+<text x="1059.50" y="377.25" font-size="11" fill="#0e837b" font-weight="bold" text-anchor="middle">29.6</text>
+<rect x="1082.50" y="423.44" width="26.00" height="17.56" fill="#b25428" rx="2"/>
+<text x="1095.50" y="416.44" font-size="11" fill="#b25428" font-weight="bold" text-anchor="middle">9.1</text>
+<text x="881.00" y="489.00" font-size="13" fill="#53677c" font-weight="normal" text-anchor="middle">Planned arrivals / s</text>
+<text x="36.00" y="536.00" font-size="14" fill="#132c46" font-weight="bold" text-anchor="start">Local synthetic workload    ·    1M current + 1M historical orders    ·    200 catalog assets    ·    4 recurring identities</text>
+<text x="36.00" y="560.00" font-size="14" fill="#53677c" font-weight="normal" text-anchor="start">PostgreSQL and Redis, one Data MCP server. Document and model services simulated. Warm-up requests excluded.</text>
+</g></svg>

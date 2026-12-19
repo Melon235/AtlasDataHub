@@ -25,6 +25,7 @@ from services.assistant.metering import metered_call
 from services.assistant.state import AssistantExecutionOutput
 from services.assistant.synthesizer import DeterministicLocalSynthesizer, SynthesizedAnswer
 from services.control_plane.schemas.contracts import FrozenContractModel, NonBlankStr
+from services.instrumentation import measure
 from services.mcp_clients.transport import McpProtocolError, _chunks, _parse, close_http_resource
 
 
@@ -295,20 +296,22 @@ async def _completion(
                     request.headers["X-Client-Request-Id"] = meter.ref
                     # The queue has a separate database deadline. Provider time starts at dispatch.
                     deadline.reschedule(None)
-                    await meter.mark_sending()
+                    with measure("model.queue"):
+                        await meter.mark_sending()
                     deadline.reschedule(asyncio.get_running_loop().time() + cfg.timeout_seconds)
-                reply = await client.send(request, stream=True)
-                try:
-                    if (
-                        reply.status_code != 200
-                        or reply.headers.get("content-encoding", "identity") != "identity"
-                    ):
-                        raise ValueError
-                    buf = bytearray()
-                    async for chunk in _chunks(reply, cfg.max_response_bytes):
-                        buf.extend(chunk)
-                finally:
-                    await close_http_resource(reply)
+                with measure("model.transport"):
+                    reply = await client.send(request, stream=True)
+                    try:
+                        if (
+                            reply.status_code != 200
+                            or reply.headers.get("content-encoding", "identity") != "identity"
+                        ):
+                            raise ValueError
+                        buf = bytearray()
+                        async for chunk in _chunks(reply, cfg.max_response_bytes):
+                            buf.extend(chunk)
+                    finally:
+                        await close_http_resource(reply)
             finally:
                 await close_http_resource(client)
             envelope = _parse(buf)

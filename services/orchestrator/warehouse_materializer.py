@@ -142,6 +142,14 @@ class InMemoryStagingMaterializer:
                 checked.active = False
 
 
+def _monthly_buckets() -> Iterator[sql.Composed]:
+    # Hashing only partitions work. Null keys must reach the constraint too.
+    for bucket in range(4):
+        yield sql.SQL("(coalesce(pg_catalog.hashint8(order_id),0) & 3)={}").format(
+            sql.Literal(bucket)
+        )
+
+
 def _monthly_mismatch(
     c: _Cursor,
     raw: sql.Identifier,
@@ -164,10 +172,7 @@ def _monthly_mismatch(
     # Hashing only partitions work. Every row (even a bad null key) belongs to
     # exactly one bucket. EXCEPT ALL compares the entire row with multiplicity.
     # A multiset subset of equal cardinality is equal in both directions.
-    for bucket in range(4):
-        partition = sql.SQL("(coalesce(pg_catalog.hashint8(order_id),0) & 3)={}").format(
-            sql.Literal(bucket)
-        )
+    for partition in _monthly_buckets():
         if hit(
             sql.SQL(
                 "SELECT EXISTS ((SELECT {0} FROM ONLY {1} WHERE {3})"
@@ -306,7 +311,19 @@ class PostgresPgcryptoStagingMaterializer:
                 _private_stage_comment(c, existing)
             self._load_key(c)
             c.execute(sql.SQL("DROP TABLE IF EXISTS {}").format(stage))
-            c.execute(sql.SQL("CREATE TABLE {} AS SELECT {} FROM ONLY {}").format(stage, expr, raw))
+            if p.monthly_orders:
+                # All masked batches must see the same source. The transaction owns
+                # both the lock and the private generation until every batch succeeds.
+                c.execute(sql.SQL("LOCK TABLE ONLY {} IN SHARE MODE").format(raw))
+                c.execute(
+                    sql.SQL("CREATE TABLE {} AS SELECT {} FROM ONLY {} WITH NO DATA").format(
+                        stage, expr, raw
+                    )
+                )
+            else:
+                c.execute(
+                    sql.SQL("CREATE TABLE {} AS SELECT {} FROM ONLY {}").format(stage, expr, raw)
+                )
             c.execute(sql.SQL("REVOKE ALL ON TABLE {} FROM PUBLIC, warehouse_ro").format(stage))
             if p.monthly_orders:
                 # Enforce the cursor contract before the quality seal and pointer swap.
@@ -317,11 +334,19 @@ class PostgresPgcryptoStagingMaterializer:
                         " AND report_month ~ '^20[0-9][0-9]-(0[1-9]|1[0-2])$')"
                     ).format(stage)
                 )
+                for partition in _monthly_buckets():
+                    c.execute(
+                        sql.SQL("INSERT INTO {} SELECT {} FROM ONLY {} WHERE {}").format(
+                            stage, expr, raw, partition
+                        )
+                    )
                 c.execute(
                     sql.SQL("CREATE UNIQUE INDEX {} ON {}(region,report_month,order_id)").format(
                         sql.Identifier("monthly_orders_" + uuid4().hex), stage
                     )
                 )
+                # Populate planner statistics before the new table is made visible.
+                c.execute(sql.SQL("ANALYZE {}").format(stage))
             oid = _relation(c, p.staging)
             if oid is None:
                 raise ValueError("STAGING_TABLE_MISSING")

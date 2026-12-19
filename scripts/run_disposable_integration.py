@@ -46,7 +46,16 @@ def main() -> int:
     }
     # Optional high-volume run needs space for the raw batch, shadow, WAL and verification.
     finance = int(env.get("ATLAS_TEST_FINANCE_ROWS", "1003"))
-    large = int(env.get("ATLAS_TEST_EXPORT_ROWS", "100003")) > 125_000 or finance > 25000
+    capacity = int(env.get("ATLAS_TEST_CAPACITY_ORDERS", "1003"))
+    soak = int(env.get("ATLAS_TEST_CAPACITY_SECONDS", "3"))
+    notices = int(env.get("ATLAS_TEST_LANE_NOTICES", "12")) * int(
+        env.get("ATLAS_TEST_LANE_ROUNDS", "1")
+    )
+    large = (
+        int(env.get("ATLAS_TEST_EXPORT_ROWS", "100003")) > 125_000
+        or finance > 25000
+        or capacity > 25000
+    )
     flags = [
         "-e",
         "POSTGRES_PASSWORD",
@@ -57,7 +66,7 @@ def main() -> int:
         "-e",
         "EXPORT_TEST_PASSWORD",
     ]
-    if finance > 250_003:
+    if finance > 250_003 or capacity > 125_000 or soak > 120 or notices > 1000:
         # Let Docker remove a disk-backed anonymous volume with --rm. A million
         # orders plus two million journal rows should not consume host RAM as tmpfs.
         flags.extend(["--volume", "/var/lib/postgresql/data"])
@@ -116,7 +125,11 @@ def main() -> int:
         return subprocess.run(
             [sys.executable, "-m", "pytest", "-m", "integration", "-v", "tests/integration"],
             env=env,
-            timeout=3600 if finance > 250_003 else 1800 if large else 600,
+            timeout=3600
+            if finance > 250_003 or soak > 120 or notices > 1000
+            else 1800
+            if large
+            else 600,
         ).returncode
 
 

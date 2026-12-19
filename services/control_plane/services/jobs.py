@@ -9,6 +9,7 @@ from services.control_plane.repositories.errors import (
     EntityConflictError,
     EntityNotFoundError,
     MissingDomainEpochError,
+    PersistenceError,
 )
 from services.control_plane.repositories.protocols import ControlPlaneUnitOfWork
 from services.control_plane.schemas.contracts import (
@@ -30,6 +31,8 @@ from services.control_plane.schemas.jobs import (
     Notice,
     Outbox,
     QualityReview,
+    WorkerLane,
+    assigned_lane,
 )
 from services.control_plane.schemas.workflow import AccessCase, CommandResult
 from services.control_plane.services.commands import command, tenant
@@ -87,7 +90,7 @@ def enqueue(
         created_at=now,
         ready_at=when or now,
     )
-    tx.records.add(Outbox(record_id=event, ready_at=now))
+    tx.records.add(Outbox(record_id=event, ready_at=now, lane=assigned_lane(kind)))
     tx.records.add(job)
     return job
 
@@ -285,13 +288,18 @@ class JobService:
         lease_seconds: float = 30,
         max_attempts: int = 4,
         export_only: bool = False,
+        lane: WorkerLane = "all",
     ) -> None:
         if not 0 < lease_seconds <= 300 or not 1 <= max_attempts <= 10:
             raise ValueError("Invalid job bounds")
         self.factory = factory
         self.lease = timedelta(seconds=lease_seconds)
         self.max_attempts = max_attempts
-        self.export_only = export_only
+        if lane not in ("critical", "notifications", "exports", "all") or (
+            export_only and lane != "all"
+        ):
+            raise ValueError("Invalid worker lane")
+        self.lane: WorkerLane = "exports" if export_only else lane
 
     def check_quality(self, p: Principal, key: str, body: CheckQuality) -> CommandResult:
         def write(tx: ControlPlaneUnitOfWork) -> CommandResult:
@@ -408,14 +416,16 @@ class JobService:
         def write(tx: ControlPlaneUnitOfWork) -> bool:
             tx.set_queue_claim()
             queued = False
-            if not self.export_only:
+            if self.lane in ("all", "notifications"):
                 from services.control_plane.services.report_work import dispatch_notices
 
                 queued = dispatch_notices(tx)
-            event = tx.records.take_due(Outbox)
+            event = tx.records.take_due(Outbox, lane=self.lane)
             if event is None:
                 return queued
             row = tx.records.get(Job, event.record_id)
+            if assigned_lane(row.kind) != event.lane:
+                raise PersistenceError("Job and outbox disagree on routing")
             if row.state == "PENDING":
                 row = row.advance(state="READY")
                 tx.records.save(row)
@@ -428,7 +438,9 @@ class JobService:
     def claim(self, *, exports: bool = False) -> Job | None:
         def write(tx: ControlPlaneUnitOfWork) -> Job | None:
             tx.set_queue_claim()
-            row = tx.records.take_due(Job, exports=exports)
+            if exports and self.lane not in ("all", "exports"):
+                raise ValueError("Cannot change worker lane")
+            row = tx.records.take_due(Job, lane="exports" if exports else self.lane)
             if row is None:
                 return None
             if row.attempts >= self.max_attempts:
@@ -443,6 +455,7 @@ class JobService:
             job = row.advance(
                 state="RUNNING",
                 attempts=row.attempts + 1,
+                recoveries=row.recoveries + int(row.state == "RUNNING"),
                 fence=row.fence + 1,
                 worker=uuid4().hex,
                 ready_at=tx.records.now() + self.lease,
@@ -565,6 +578,8 @@ class JobService:
             raise
 
     def tick(self) -> bool:
+        if self.lane == "exports":
+            raise ValueError("Use the isolated export worker")
         sent = self.relay()
         job = self.claim()
         if job is None:

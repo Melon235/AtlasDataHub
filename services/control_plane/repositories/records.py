@@ -18,9 +18,14 @@ from services.control_plane.repositories.errors import (
     TransactionRequiredError,
 )
 from services.control_plane.repositories.postgres import SqlConnection, database_errors
+from services.control_plane.repositories.queue_health import (
+    QUEUE_HEALTH,
+    QueueSample,
+    memory_health,
+)
 from services.control_plane.schemas.exports import ExportPart, Retention
 from services.control_plane.schemas.finance import Position
-from services.control_plane.schemas.jobs import Job, Outbox
+from services.control_plane.schemas.jobs import KINDS, Job, Outbox, WorkerLane, assigned_lane
 from services.control_plane.schemas.operations import VersionedRecord
 from services.control_plane.schemas.quota import Charge
 from services.control_plane.schemas.reports import DisputeFanout
@@ -33,8 +38,9 @@ PURGE_BATCH = 32
 
 class RecordRepository(Protocol):
     def now(self) -> datetime: ...
+    def queue_health(self) -> list[QueueSample]: ...
     def try_gate(self, key: int) -> bool: ...
-    def take_due(self, model: type[R], *, exports: bool = False) -> R | None: ...
+    def take_due(self, model: type[R], *, lane: WorkerLane = "all") -> R | None: ...
     def page(
         self,
         model: type[R],
@@ -123,6 +129,9 @@ class MemoryRecords(_Records):
         self._current()
         return True
 
+    def queue_health(self) -> list[QueueSample]:
+        return memory_health(self._current().values(), self.now())
+
     def now(self) -> datetime:
         self._current()
         return datetime.now(UTC)
@@ -161,11 +170,15 @@ class MemoryRecords(_Records):
             del rows[(ExportPart.table, item.record_id)]
         return len(batch)
 
-    def take_due(self, model: type[R], *, exports: bool = False) -> R | None:
+    def take_due(self, model: type[R], *, lane: WorkerLane = "all") -> R | None:
         now = self.now()
         candidates = []
+        # Compatibility workers dispatch every event but never execute an export.
+        job_lanes = ("critical", "notifications") if lane == "all" else (lane,)
         for item in self._current().values():
-            if isinstance(item, Job) and (item.kind == "REPORT_EXPORT") != exports:
+            if isinstance(item, Job) and assigned_lane(item.kind) not in job_lanes:
+                continue
+            if isinstance(item, Outbox) and lane != "all" and item.lane != lane:
                 continue
             if (
                 not isinstance(item, (Job, Outbox, Charge, Alarm, Fanout, DisputeFanout, Retention))
@@ -280,6 +293,14 @@ class PostgresRecords(_Records):
             raise PersistenceError("Invalid control transaction gate")
         return bool(rows[0]["acquired"])
 
+    def queue_health(self) -> list[QueueSample]:
+        # The metrics endpoint owns a dedicated read-only transaction.
+        self._rows(sql.SQL("SELECT set_config('statement_timeout', '1500ms', true)").format(), ())
+        try:
+            return [QueueSample.model_validate(r) for r in self._rows(QUEUE_HEALTH, ())]
+        except ValidationError:
+            raise PersistenceError("Unknown job category in operational snapshot") from None
+
     def now(self) -> datetime:
         result = self._rows(sql.SQL("SELECT clock_timestamp() AS db_time").format(), ())[0][
             "db_time"
@@ -315,10 +336,12 @@ class PostgresRecords(_Records):
         ).format()
         return len(self._rows(query, (ref, PURGE_BATCH)))
 
-    def take_due(self, model: type[R], *, exports: bool = False) -> R | None:
+    def take_due(self, model: type[R], *, lane: WorkerLane = "all") -> R | None:
         state: sql.Composable
         if model.table == Outbox.table:
             state = sql.SQL("state='PENDING'")
+            if lane != "all":
+                state = sql.SQL("{} AND lane={}").format(state, sql.Literal(lane))
         elif model.table == Charge.table:
             state = sql.SQL("state IN ('WAITING','RESERVED','SENT')")
         elif model.table in (Alarm.table, Fanout.table, DisputeFanout.table):
@@ -326,8 +349,14 @@ class PostgresRecords(_Records):
         elif model.table == Retention.table:
             state = sql.SQL("state='HELD'")
         elif model.table == Job.table:
-            lane = sql.SQL("kind='REPORT_EXPORT'") if exports else sql.SQL("kind<>'REPORT_EXPORT'")
-            state = sql.SQL("state IN ('READY','RETRY','RUNNING') AND {}").format(lane)
+            route = (
+                sql.SQL("kind<>'REPORT_EXPORT'")
+                if lane == "all"
+                else sql.SQL("kind IN ({})").format(
+                    sql.SQL(",").join(map(sql.Literal, KINDS[lane]))
+                )
+            )
+            state = sql.SQL("state IN ('READY','RETRY','RUNNING') AND {}").format(route)
         else:
             raise PersistenceError("Not a queue")
         query = sql.SQL(

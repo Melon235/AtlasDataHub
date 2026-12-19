@@ -77,7 +77,9 @@ def dispatch_notices(tx: ControlPlaneUnitOfWork) -> bool:
                 ready_at=now,
             )
         )
-    tx.records.add_many([Outbox(record_id=job.record_id, ready_at=now) for job in jobs])
+    tx.records.add_many(
+        [Outbox(record_id=job.record_id, ready_at=now, lane="notifications") for job in jobs]
+    )
     tx.records.add_many(jobs)
     tx.records.save(
         page.advance(

@@ -13,5 +13,8 @@
 | 明细导到一半退出或撤权怎么办 | [Stage 13　异步导出与授权续传](stages/stage-13-report.md) | [复核](stages/stage-13-security-audit.md) |
 | 同域资产和异议人数增长时如何控制成本 | [Stage 14　月报读取与分批关单](stages/stage-14-report.md) | [复核](stages/stage-14-security-audit.md) |
 | 为什么两边金额相等仍不能关账 | [Stage 15　订单对账、跨期关账与口径审批](stages/stage-15-report.md) | [复核](stages/stage-15-security-audit.md) |
+| 大批通知和临时问数同时到达，如何保护月报服务 | [Stage 16　任务隔离、容量与可观测性](stages/stage-16-report.md) | [复核](stages/stage-16-security-audit.md) |
+
+[容量实验](benchmarks/control-capacity.md) 提供进程数和请求速率对照、长时间混合请求和进程中断结果。[值班指南](guides/operations.md) 说明迁移、分组部署、指标和告警处理。
 
 [混合请求压测](benchmarks/backend-load.md) 区分已发布月报和临时问数。[明细导出实验](benchmarks/export-load.md) 区分数仓耗时、任务续跑和文件下载。[工作台基准](benchmarks/latest.md) 和 [模型运行指南](guides/real-model-runtime.md) 说明检索环境与历史测量范围。

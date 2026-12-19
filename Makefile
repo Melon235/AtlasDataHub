@@ -74,10 +74,47 @@ export-corpus:
 
 .PHONY: test-backend test-disposable benchmark-exports
 test-backend:
-	$(UV_RUN_OFFLINE) pytest -q tests/stage7 tests/stage8 tests/stage9 tests/stage10 tests/stage11 tests/stage12 tests/stage13 tests/stage14 tests/stage15
+	$(UV_RUN_OFFLINE) pytest -q tests/stage7 tests/stage8 tests/stage9 tests/stage10 tests/stage11 tests/stage12 tests/stage13 tests/stage14 tests/stage15 tests/stage16
 
 test-disposable:
 	$(UV_RUN_OFFLINE) python -m scripts.run_disposable_integration
+
+.PHONY: check-monitoring
+check-monitoring:
+	$(UV_RUN_OFFLINE) python -m scripts.check_monitoring
+
+.PHONY: smoke-monitoring
+smoke-monitoring: check-monitoring
+	$(UV_RUN_OFFLINE) pytest -q -m integration tests/stage16/prometheus_smoke.py
+
+.PHONY: benchmark-lanes
+benchmark-lanes:
+	ATLAS_TEST_LANE_NOTICES=1000 ATLAS_TEST_LANE_ROUNDS=3 \
+	PYTEST_ADDOPTS='-k worker_lane_backlog' $(MAKE) test-disposable
+
+.PHONY: benchmark-rates benchmark-rates-once
+benchmark-rates:
+	@set -e; for rotation in 0 1 2; do \
+		ATLAS_TEST_CAPACITY_ROTATE=$$rotation $(MAKE) benchmark-rates-once; \
+	done
+
+benchmark-rates-once:
+	ATLAS_TEST_CAPACITY_ORDERS=1000000 ATLAS_TEST_CAPACITY_ASSETS=200 \
+	ATLAS_TEST_CAPACITY_MATRIX=15 ATLAS_TEST_CAPACITY_RAMP=1 \
+	PYTEST_ADDOPTS='-k capacity_and_worker_recovery' $(MAKE) test-disposable
+
+.PHONY: benchmark-accounts
+benchmark-accounts:
+	ATLAS_TEST_CAPACITY_ORDERS=1000000 ATLAS_TEST_CAPACITY_ASSETS=200 \
+	ATLAS_TEST_CAPACITY_POPULATION=100 ATLAS_TEST_CAPACITY_SECONDS=20 ATLAS_TEST_CAPACITY_RATE=25 \
+	PYTEST_ADDOPTS='-k capacity_and_worker_recovery' $(MAKE) test-disposable
+
+.PHONY: benchmark-capacity
+benchmark-capacity:
+	ATLAS_TEST_CAPACITY_ORDERS=1000000 ATLAS_TEST_CAPACITY_ASSETS=200 \
+	ATLAS_TEST_CAPACITY_SECONDS=900 ATLAS_TEST_CAPACITY_MATRIX=30 \
+	ATLAS_TEST_CAPACITY_RATE=15 ATLAS_TEST_CAPACITY_RECIPIENTS=1000 \
+	PYTEST_ADDOPTS='-k capacity_and_worker_recovery' $(MAKE) test-disposable
 
 .PHONY: benchmark-finance
 benchmark-finance:

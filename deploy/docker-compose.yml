@@ -4,7 +4,7 @@ name: atlas-datahub
 #   - core:         postgres (17.8), redis (8.2.10), control-plane, data-mcp
 #   - rag:          postgres, redis, etcd (v3.5.25), minio, milvus (v2.6.20), atlasrag-mcp
 #   - orchestrator: postgres, redis, dagster-webserver, dagster-daemon
-#   - worker:       postgres and the independent control-plane worker
+#   - worker:       postgres, critical worker and notification worker
 #   - full:         all services above with bounded single-host memory limits
 #   - exports:      opt-in CSV export worker plus core services
 
@@ -77,6 +77,11 @@ services:
       ATLAS_JWT_SECRET: "${ATLAS_JWT_SECRET:?ATLAS_JWT_SECRET is required}"
       ATLAS_JWT_ISSUER: "${ATLAS_JWT_ISSUER:-atlas-control-plane}"
       ATLAS_SHARED_SESSIONS: "${ATLAS_SHARED_SESSIONS:-0}"
+      ATLAS_HTTP_INFLIGHT: "${ATLAS_HTTP_INFLIGHT:-16}"
+      ATLAS_QUERY_INFLIGHT: "${ATLAS_QUERY_INFLIGHT:-8}"
+      ATLAS_METRICS_TOKEN: "${ATLAS_METRICS_TOKEN:-}"
+      ATLAS_OTLP_TRACES_URL: "${ATLAS_OTLP_TRACES_URL:-}"
+      ATLAS_TRACE_SAMPLE_RATIO: "${ATLAS_TRACE_SAMPLE_RATIO:-0.05}"
       ATLAS_EXPORT_KEY_HEX: "${ATLAS_EXPORT_KEY_HEX:-}"
       ATLAS_LLM_ENABLED: "${ATLAS_LLM_ENABLED:-false}"
       ATLAS_LLM_ENDPOINT_URL: "${ATLAS_LLM_ENDPOINT_URL:-}"
@@ -107,7 +112,24 @@ services:
     profiles: ["worker", "full"]
     restart: unless-stopped
     mem_limit: 384m
-    command: ["python", "-m", "services.control_plane.worker"]
+    command: ["python", "-m", "services.control_plane.worker", "--lane", "critical"]
+    environment:
+      CONTROL_PLANE_POSTGRES_DSN: "postgresql://${POSTGRES_USER:-atlas_admin}:${POSTGRES_PASSWORD}@postgres:5432/control_plane"
+      ATLAS_CONTROL_DB_SLOTS: "3"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - atlas_internal
+
+  notification-worker:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.api
+    profiles: ["worker", "full"]
+    restart: unless-stopped
+    mem_limit: 384m
+    command: ["python", "-m", "services.control_plane.worker", "--lane", "notifications"]
     environment:
       CONTROL_PLANE_POSTGRES_DSN: "postgresql://${POSTGRES_USER:-atlas_admin}:${POSTGRES_PASSWORD}@postgres:5432/control_plane"
       ATLAS_CONTROL_DB_SLOTS: "3"

@@ -208,6 +208,11 @@ async def _lifetimes(plan: Plan, slot: int, api: ControlPool, mcp: ControlPool) 
 
 
 def _process(plan: Plan, slot: int) -> list[Burst]:
+    # Hold the original 100-request, 80/20 burst constant across two child processes.
+    # The separate capacity suite exercises tighter admission limits and reports 429s.
+    os.environ.update(
+        ATLAS_HTTP_INFLIGHT=str(max(WAVES) // 2), ATLAS_QUERY_INFLIGHT=str(max(WAVES) // 10)
+    )
     dsn = os.environ["CONTROL_PLANE_POSTGRES_DSN"]
     api, mcp = ControlPool(dsn), ControlPool(dsn)
     api.open()

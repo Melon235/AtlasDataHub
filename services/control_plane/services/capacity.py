@@ -6,6 +6,8 @@ from contextlib import contextmanager
 from threading import Event, Lock
 from time import monotonic
 
+from services.instrumentation import measure
+
 
 class CapacityExceeded(RuntimeError):
     pass
@@ -31,8 +33,7 @@ class Capacity:
         else:
             self.active -= 1
 
-    @contextmanager
-    def admit(self) -> Iterator[None]:
+    def _acquire(self) -> None:
         start = monotonic()
         event = None
         with self._lock:
@@ -59,6 +60,11 @@ class Capacity:
                 raise
         with self._lock:
             self.wait_seconds_total += monotonic() - start
+
+    @contextmanager
+    def admit(self) -> Iterator[None]:
+        with measure("admission.wait"):
+            self._acquire()
         try:
             yield
         finally:

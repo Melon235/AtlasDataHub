@@ -1,0 +1,83 @@
+groups:
+  - name: atlas.control
+    rules:
+      - record: atlas:requests:rate5m
+        expr: sum by (cluster, status) (rate(atlas_http_requests_total{job="atlas-control"}[5m]))
+      - record: atlas:report_read:p95_seconds
+        expr: histogram_quantile(0.95, sum by (cluster, le) (rate(atlas_http_duration_seconds_bucket{job="atlas-control",method="GET",route="/api/v1/reports/{ref}"}[5m])))
+      - alert: AtlasControlScrapeDown
+        expr: up{job="atlas-control"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "控制面抓取失败，请检查副本和抓取凭据"
+      - alert: AtlasQueueSnapshotUnavailable
+        expr: atlas_queue_snapshot_up{job="atlas-control"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "控制库队列快照不可用，请检查连接池及查询超时"
+      - alert: AtlasQueueStalled
+        expr: max by (cluster, lane) (atlas_queue_oldest_seconds{job="atlas-control",state=~"outbox|ready|retry|fanout|timer|purge"}) > 60
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "最早到期的任务已等待超过一分钟"
+      - alert: AtlasExpiredLease
+        expr: max by (cluster, lane) (atlas_queue_items{job="atlas-control",state="expired"}) > 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "存在到期未接管的任务，请检查对应消费者"
+      - alert: AtlasRepeatedTakeovers
+        expr: max by (cluster, lane) (atlas_job_lease_recoveries{job="atlas-control"} - min_over_time(atlas_job_lease_recoveries{job="atlas-control"}[10m])) >= 3
+        labels: {severity: warning}
+        annotations:
+          summary: "十分钟内至少三次接管，请检查消费者退出和租约续期"
+      - alert: AtlasJobsNeedReview
+        expr: max by (cluster, lane, state) (atlas_queue_items{job="atlas-control",state=~"failed|unknown|blocked"}) > 0
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "存在失败、结果未知或已阻断的任务，需人工复核"
+      - alert: AtlasHttpErrors
+        expr: |
+          sum by (cluster) (atlas:requests:rate5m{status=~"5xx|incomplete"})
+          / sum by (cluster) (atlas:requests:rate5m) > 0.01
+          and sum by (cluster) (atlas:requests:rate5m) > 1
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "服务端失败或未完成响应超过百分之一"
+      - alert: AtlasQueryBlockedSpike
+        expr: sum by (cluster) (increase(atlas_query_responses_total{job="atlas-control",status="SECURITY_BLOCKED"}[5m])) >= 3
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "问数安全阻断增加，请核对权威决策、审计与 MCP 响应"
+      - alert: AtlasQueryDegraded
+        expr: |
+          sum by (cluster) (
+            increase(atlas_query_responses_total{job="atlas-control",status=~"DEGRADED|PARTIAL_OK"}[5m])
+            or increase(atlas_query_responses_total{job="atlas-control",status="OK",sql_result="missing"}[5m])
+          ) / sum by (cluster) (increase(atlas_query_responses_total{job="atlas-control"}[5m])) > 0.01
+          and sum by (cluster) (increase(atlas_query_responses_total{job="atlas-control"}[5m])) >= 20
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "问数降级、部分成功或缺失预期 SQL 面板的比例超过百分之一"
+      - alert: AtlasReportReadLatency
+        expr: atlas:report_read:p95_seconds > 0.5
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "读取已发布月报的 P95 超过 500 毫秒"
+      - alert: AtlasAdmissionPressure
+        expr: |
+          sum by (cluster) (rate(atlas_capacity_rejections_total{job="atlas-control"}[5m]))
+          / sum by (cluster) (atlas:requests:rate5m) > 0.03
+          and sum by (cluster) (atlas:requests:rate5m) > 1
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "入口容量拒绝比例持续超过百分之三"

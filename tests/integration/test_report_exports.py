@@ -139,7 +139,12 @@ def _expected_digest(count: int) -> str:
 
 
 def publish_orders(
-    resource: WarehouseMaterializerResource, pipeline: Pipeline, env: dict[str, str], count: int
+    resource: WarehouseMaterializerResource,
+    pipeline: Pipeline,
+    env: dict[str, str],
+    count: int,
+    *,
+    history: int = 0,
 ) -> PostgresWarehouseReadOnlyExecutor:
     p = monthly_sales(pipeline)
     raw = ident(p.raw)
@@ -161,6 +166,16 @@ def publish_orders(
             ).format(raw),
             (count,),
         )
+        if history:
+            if not 1 <= history <= 3000000:
+                raise ValueError("Invalid historical order volume")
+            connection.execute(
+                sql.SQL(
+                    "INSERT INTO {} SELECT 'historical-' || i, 'east', 42, 3, now(), "
+                    "'2026-0' || (1+mod(i,7))::text, (%s+i)*3 FROM generate_series(1,%s) i"
+                ).format(raw),
+                (count, history),
+            )
     with control_uow() as tx:
         tx.data_assets.create(p.asset)
         tx.commit()

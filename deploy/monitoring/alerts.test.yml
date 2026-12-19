@@ -1,0 +1,122 @@
+rule_files:
+  - alerts.yml
+evaluation_interval: 15s
+tests:
+  - interval: 15s
+    input_series:
+      - series: 'atlas_queue_oldest_seconds{job="atlas-control",instance="a",cluster="local",lane="notifications",state="outbox"}'
+        values: '0 70x28'
+      - series: 'atlas_queue_oldest_seconds{job="atlas-control",instance="b",cluster="local",lane="notifications",state="outbox"}'
+        values: '0 70x28'
+      - series: 'atlas_queue_items{job="atlas-control",instance="b",cluster="local",lane="exports",state="expired"}'
+        values: '1 0x28'
+      - series: 'atlas_queue_snapshot_up{job="atlas-control",instance="a",cluster="local"}'
+        values: '1 0x8 1x20'
+      - series: 'atlas_job_lease_recoveries{job="atlas-control",cluster="local",lane="critical",instance="a"}'
+        values: '0 1 2 3x26'
+      - series: 'atlas_job_lease_recoveries{job="atlas-control",cluster="local",lane="exports",instance="b"}'
+        values: '9 0x28'
+      - series: 'atlas_query_responses_total{job="atlas-control",cluster="local",status="OK",sql_result="none"}'
+        values: '0+20x28'
+      - series: 'atlas_query_responses_total{job="atlas-control",cluster="local",status="DEGRADED",sql_result="missing"}'
+        values: '0+1x28'
+      - series: 'atlas_query_responses_total{job="atlas-control",cluster="missing",status="OK",sql_result="missing"}'
+        values: '0+5x28'
+      - series: 'atlas_query_responses_total{job="atlas-control",cluster="documents",status="OK",sql_result="none"}'
+        values: '0+10x28'
+      - series: 'atlas_query_responses_total{job="atlas-control",cluster="blocked",status="SECURITY_BLOCKED",sql_result="missing"}'
+        values: '0 1 2 3x26'
+      - series: 'atlas_query_responses_total{job="atlas-control",cluster="policy",status="TERMINAL_BLOCK",sql_result="missing"}'
+        values: '0+10x28'
+      - series: 'atlas_query_responses_total{job="atlas-control",cluster="rare",status="PARTIAL_OK",sql_result="empty"}'
+        values: '0 1x28'
+      - series: 'up{job="atlas-control",cluster="local",instance="c"}'
+        values: '0x28'
+      - series: 'atlas_queue_items{job="atlas-control",instance="a",cluster="local",lane="critical",state="expired"}'
+        values: '0x14 1x14'
+      - series: 'atlas_queue_items{job="atlas-control",instance="b",cluster="local",lane="exports",state="blocked"}'
+        values: '1x28'
+      - series: 'atlas_capacity_rejections_total{job="atlas-control",cluster="local",reason="QUERY_CAPACITY"}'
+        values: '0+10x28'
+      - series: 'atlas_http_duration_seconds_bucket{job="atlas-control",cluster="local",method="GET",route="/api/v1/reports/{ref}",le="0.5"}'
+        values: '0+10x28'
+      - series: 'atlas_http_duration_seconds_bucket{job="atlas-control",cluster="local",method="GET",route="/api/v1/reports/{ref}",le="1.0"}'
+        values: '0+100x28'
+      - series: 'atlas_http_duration_seconds_bucket{job="atlas-control",cluster="local",method="GET",route="/api/v1/reports/{ref}",le="+Inf"}'
+        values: '0+100x28'
+      - series: 'atlas_http_requests_total{job="atlas-control",cluster="local",status="4xx"}'
+        values: '0+10x28'
+      - series: 'atlas_http_requests_total{job="atlas-control",cluster="local",status="2xx"}'
+        values: '0+150x28'
+      - series: 'atlas_http_requests_total{job="atlas-control",cluster="local",status="5xx"}'
+        values: '0+4x28'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: AtlasQueryBlockedSpike
+        exp_alerts:
+          - exp_labels: {cluster: blocked, severity: warning}
+            exp_annotations: {summary: "问数安全阻断增加，请核对权威决策、审计与 MCP 响应"}
+      - eval_time: 7m
+        alertname: AtlasQueryBlockedSpike
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: AtlasQueryDegraded
+        exp_alerts:
+          - exp_labels: {cluster: local, severity: warning}
+            exp_annotations: {summary: "问数降级、部分成功或缺失预期 SQL 面板的比例超过百分之一"}
+          - exp_labels: {cluster: missing, severity: warning}
+            exp_annotations: {summary: "问数降级、部分成功或缺失预期 SQL 面板的比例超过百分之一"}
+      - eval_time: 2m
+        alertname: AtlasControlScrapeDown
+        exp_alerts:
+          - exp_labels: {cluster: local, instance: c, job: atlas-control, severity: critical}
+            exp_annotations: {summary: "控制面抓取失败，请检查副本和抓取凭据"}
+      - eval_time: 6m
+        alertname: AtlasExpiredLease
+        exp_alerts:
+          - exp_labels: {cluster: local, lane: critical, severity: critical}
+            exp_annotations: {summary: "存在到期未接管的任务，请检查对应消费者"}
+      - eval_time: 6m
+        alertname: AtlasJobsNeedReview
+        exp_alerts:
+          - exp_labels: {cluster: local, lane: exports, state: blocked, severity: warning}
+            exp_annotations: {summary: "存在失败、结果未知或已阻断的任务，需人工复核"}
+      - eval_time: 6m
+        alertname: AtlasAdmissionPressure
+        exp_alerts:
+          - exp_labels: {cluster: local, severity: warning}
+            exp_annotations: {summary: "入口容量拒绝比例持续超过百分之三"}
+      - eval_time: 6m
+        alertname: AtlasReportReadLatency
+        exp_alerts:
+          - exp_labels: {cluster: local, severity: warning}
+            exp_annotations: {summary: "读取已发布月报的 P95 超过 500 毫秒"}
+      - eval_time: 1m
+        alertname: AtlasQueueStalled
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: AtlasQueueStalled
+        exp_alerts:
+          - exp_labels: {cluster: local, lane: notifications, severity: warning}
+            exp_annotations: {summary: "最早到期的任务已等待超过一分钟"}
+      - eval_time: 3m
+        alertname: AtlasExpiredLease
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: AtlasQueueSnapshotUnavailable
+        exp_alerts:
+          - exp_labels: {cluster: local, instance: a, job: atlas-control, severity: critical}
+            exp_annotations: {summary: "控制库队列快照不可用，请检查连接池及查询超时"}
+      - eval_time: 3m
+        alertname: AtlasQueueSnapshotUnavailable
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: AtlasRepeatedTakeovers
+        exp_alerts:
+          - exp_labels: {cluster: local, lane: critical, severity: warning}
+            exp_annotations: {summary: "十分钟内至少三次接管，请检查消费者退出和租约续期"}
+      - eval_time: 6m
+        alertname: AtlasHttpErrors
+        exp_alerts:
+          - exp_labels: {cluster: local, severity: critical}
+            exp_annotations: {summary: "服务端失败或未完成响应超过百分之一"}

@@ -16,6 +16,7 @@ from services.control_plane.repositories.errors import (
 )
 from services.control_plane.repositories.protocols import ControlPlaneUnitOfWork
 from services.control_plane.repositories.uow import PostgresControlPlaneUnitOfWork
+from services.instrumentation import measure
 
 _limit = int(os.getenv("ATLAS_CONTROL_DB_SLOTS", "10"))
 if not 1 <= _limit <= 256:
@@ -45,7 +46,10 @@ def control_uow() -> Iterator[ControlPlaneUnitOfWork]:
 class ControlPool:
     """One API lifespan owns a bounded pool. Only the UoW controls commit and rollback."""
 
-    def __init__(self, dsn: str) -> None:
+    def __init__(self, dsn: str, *, size: int | None = None) -> None:
+        self.size = _limit if size is None else size
+        if type(self.size) is not int or not 1 <= self.size <= 256:
+            raise ValueError("Invalid database connection budget")
         if not dsn.strip():
             raise PersistenceNotConfiguredError
         self._dsn = dsn
@@ -57,7 +61,7 @@ class ControlPool:
         self._pool = ConnectionPool(
             self._dsn,
             min_size=0,
-            max_size=_limit,
+            max_size=self.size,
             timeout=2,
             max_waiting=64,
             max_idle=60,
@@ -76,11 +80,12 @@ class ControlPool:
         if pool is None:
             raise PersistenceNotConfiguredError
         try:
-            conn = pool.getconn()
+            with measure("db.checkout"):
+                conn = pool.getconn()
             try:
                 if conn.info.dbname != "control_plane":
                     raise PersistenceError
-                with PostgresControlPlaneUnitOfWork(conn) as tx:
+                with measure("db.transaction"), PostgresControlPlaneUnitOfWork(conn) as tx:
                     yield tx
             finally:
                 pool.putconn(conn)

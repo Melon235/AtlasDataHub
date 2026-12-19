@@ -20,6 +20,8 @@ from services.assistant.llm_adapter import (
 )
 from services.assistant.metering import BillingSession
 from services.assistant.service import AssistantOrchestrationService, AssistantUnconfiguredError
+from services.control_plane import observability
+from services.control_plane.api.admission import Admission, limits
 from services.control_plane.api.business import access_router
 from services.control_plane.api.exports import export_router
 from services.control_plane.api.finance import finance_router
@@ -135,6 +137,8 @@ def create_control_plane_app(
         try:
             yield
         finally:
+            if monitor:
+                monitor.provider.shutdown()
             if pool:
                 pool.close()
             for client in clients or ():
@@ -173,6 +177,30 @@ def create_control_plane_app(
     if shared_sessions and local:
         raise ValueError("Shared API and process-local workbench require separate hosts")
     factory = uow_factory or (pool.uow if pool else unconfigured if local else control_uow)
+    if shared_sessions:
+        application.add_middleware(Admission, bounds=limits())
+    monitor = (
+        observability.install(
+            application,
+            factory,
+            secrets=(
+                auth_config.signing_secret if auth_config else "",
+                rag_auth_config.signing_secret if rag_auth_config else "",
+                *(
+                    os.environ.get(name, "")
+                    for name in (
+                        "ATLAS_JWT_SECRET",
+                        "ATLAS_EXPORT_KEY_HEX",
+                        "ATLAS_SQL_CACHE_KEY",
+                        "ATLAS_LLM_API_KEY",
+                        "WAREHOUSE_MASKING_KEY",
+                    )
+                ),
+            ),
+        )
+        if shared_sessions
+        else None
+    )
     accounts = (workbench_accounts or AccountDirectory()) if local else None
     require_principal = build_require_principal_dependency(
         _resolve_auth_service, accounts.is_revoked if accounts else None

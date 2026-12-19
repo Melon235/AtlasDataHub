@@ -15,12 +15,14 @@ from pydantic import Field, model_validator
 from services.control_plane.auth.jwt_auth import InternalMcpAudienceLiteral, InternalMcpTokenBundle
 from services.control_plane.schemas.contracts import (
     FrozenContractModel,
+    McpTargetAudience,
     McpTraceCorrelation,
     NonBlankStr,
     Principal,
     StrictFloat,
 )
 from services.control_plane.services.errors import AuthorizationDeniedError
+from services.instrumentation import measure
 
 
 class McpEndpointConfig(FrozenContractModel):
@@ -324,25 +326,28 @@ class StreamableHttpMcpTransport:
         )
         # A pooled transport can serve different principals. Never forward peer cookies.
         request.headers.pop("cookie", None)
-        try:
-            async with asyncio.timeout(timeout):
-                response = await self._client.send(request, stream=True)
-                try:
-                    if response.status_code in (401, 403):
-                        raise McpAuthenticationError(
-                            "UNAUTHENTICATED"
-                            if response.status_code == 401
-                            else "AUTHORIZATION_DENIED"
-                        )
-                    if response.status_code != 200:
-                        raise McpTransportError()
-                    return await _read(response, request_id, config.max_response_bytes)
-                finally:
-                    await close_http_resource(response)
-        except (httpx.TimeoutException, TimeoutError):
-            raise McpTimeoutError() from None
-        except httpx.RequestError:
-            raise McpTransportError() from None
+        with measure(
+            "mcp.data" if config.target_audience == McpTargetAudience.DATA_MCP else "mcp.documents"
+        ):
+            try:
+                async with asyncio.timeout(timeout):
+                    response = await self._client.send(request, stream=True)
+                    try:
+                        if response.status_code in (401, 403):
+                            raise McpAuthenticationError(
+                                "UNAUTHENTICATED"
+                                if response.status_code == 401
+                                else "AUTHORIZATION_DENIED"
+                            )
+                        if response.status_code != 200:
+                            raise McpTransportError()
+                        return await _read(response, request_id, config.max_response_bytes)
+                    finally:
+                        await close_http_resource(response)
+            except (httpx.TimeoutException, TimeoutError):
+                raise McpTimeoutError() from None
+            except httpx.RequestError:
+                raise McpTransportError() from None
 
 
 class InternalToolClient:

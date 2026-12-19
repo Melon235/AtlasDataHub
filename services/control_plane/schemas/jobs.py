@@ -17,6 +17,22 @@ JobKind = Literal[
     "REPORT_DELIVERY",
     "REPORT_EXPORT",
 ]
+Lane = Literal["critical", "notifications", "exports"]
+WorkerLane = Literal["all", "critical", "notifications", "exports"]
+KINDS: dict[Lane, tuple[JobKind, ...]] = {
+    "critical": ("ACCESS_EXPIRE", "QUALITY_CHECK", "REPORT_RECOMPUTE"),
+    "notifications": ("ACCESS_CHANGED", "REPORT_NOTICE", "REPORT_DELIVERY"),
+    "exports": ("REPORT_EXPORT",),
+}
+
+
+def assigned_lane(kind: JobKind) -> Lane:
+    for lane, kinds in KINDS.items():
+        if kind in kinds:
+            return lane
+    raise ValueError("Unroutable job")
+
+
 JobState = Literal[
     "PENDING", "READY", "RUNNING", "RETRY", "SUCCEEDED", "FAILED", "CANCELLED", "UNKNOWN", "BLOCKED"
 ]
@@ -35,6 +51,7 @@ Failure = Literal[
 
 class Outbox(VersionedRecord):
     table = "outbox_events"
+    lane: Lane
     state: Literal["PENDING", "SENT"] = "PENDING"
     ready_at: AwareDatetime
 
@@ -52,6 +69,7 @@ class Job(VersionedRecord):
     ready_at: AwareDatetime
     fence: int = Field(default=0, ge=0)
     attempts: int = Field(default=0, ge=0)
+    recoveries: int = Field(default=0, ge=0)
     failure: Failure = "NONE"
     worker: str = Field(default="", repr=False)
     result_id: str = ""

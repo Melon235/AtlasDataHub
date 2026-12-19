@@ -22,6 +22,10 @@ dependencies = [
     "dagster-webserver>=1.9,<2.0",
     "redis>=8.1,<9",
     "cryptography>=46,<52",
+    "prometheus-client>=0.21,<1",
+    "opentelemetry-api>=1.45.3,<1.46",
+    "opentelemetry-sdk>=1.45.3,<1.46",
+    "opentelemetry-exporter-otlp-proto-http>=1.45.3,<1.46",
 ]
 
 [dependency-groups]

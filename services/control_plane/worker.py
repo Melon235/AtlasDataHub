@@ -16,8 +16,9 @@ from services.control_plane.services.report_schedule import SubscriptionSchedule
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--once", action="store_true", help="Dispatch and consume at most one job.")
+    parser.add_argument("--lane", choices=("all", "critical", "notifications"), default="all")
     args = parser.parse_args()
-    jobs = JobService(control_uow)
+    jobs = JobService(control_uow, lane=args.lane)
     quota = QuotaService(control_uow)
     scheduler = SubscriptionScheduler(control_uow)
     stop = Event()
@@ -25,9 +26,9 @@ def main() -> int:
     signal.signal(signal.SIGINT, lambda *_: stop.set())
     while not stop.is_set():
         try:
-            swept = quota.reap_one()
-            scheduled = scheduler.tick()
-            purged = purge_expired(control_uow)
+            swept = args.lane != "notifications" and quota.reap_one()
+            scheduled = args.lane != "critical" and scheduler.tick()
+            purged = args.lane != "notifications" and purge_expired(control_uow)
             active = jobs.tick() or swept or scheduled or purged
         except LeaseLost:
             logging.warning("Worker lease expired or task cancelled")

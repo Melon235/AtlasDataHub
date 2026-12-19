@@ -27,11 +27,12 @@ from services.control_plane.repositories.uow import PostgresControlPlaneUnitOfWo
 from services.control_plane.schemas.contracts import DomainSpec
 from services.control_plane.services.shadow_swap_service import (
     QualityGateFailedError,
+    ShadowSwapError,
     ShadowSwapRequest,
     staging_quality_seal,
 )
 from services.orchestrator.assets import _domain_assets
-from services.orchestrator.catalog import PIPELINES, Pipeline
+from services.orchestrator.catalog import PIPELINES, Pipeline, monthly_sales
 from services.orchestrator.resources import WarehouseMaterializerResource, create_runtime
 from services.warehouse.shadow_swap import PostgresWarehouseShadowSwapper
 
@@ -249,6 +250,47 @@ def pipeline(env: dict[str, str]) -> Iterator[Pipeline]:
                 ([stem, stem + "_stg"], stem + "__prev_"),
             ).fetchall():
                 c.execute(sql.SQL("DROP TABLE {}").format(sql.Identifier(schema, table)))
+
+
+@pytest.mark.integration
+def test_monthly_materialization_is_atomic_across_masking_batches(
+    resource: WarehouseMaterializerResource, pipeline: Pipeline, env: dict[str, str]
+) -> None:
+    sales = monthly_sales(pipeline)
+    raw = ident(sales.raw)
+    adapter = resource.materializer
+    with psycopg.connect(env["WAREHOUSE_WRITER_DSN"], autocommit=True) as w:
+        w.execute(
+            sql.SQL(
+                "ALTER TABLE {} ADD COLUMN report_month text DEFAULT '2026-09', ADD COLUMN order_id bigint"
+            ).format(raw)
+        )
+        w.execute(sql.SQL("UPDATE {} SET order_id=1").format(raw))
+        w.execute(
+            sql.SQL(
+                "INSERT INTO {} SELECT 'fixture-batch-' || i, 'east', 42, 2, now(), '2026-09', i FROM generate_series(2,1005) i"
+            ).format(raw)
+        )
+        adapter.materialize(sales)
+        with adapter.inspect(sales) as original:
+            assert original.report.row_count == 1005 and original.report.masking_verified
+        for duplicate_or_missing in (1005, None):
+            w.execute(
+                sql.SQL(
+                    "INSERT INTO {} VALUES ('fixture-invalid-order','east',42,2,now(),'2026-09',%s)"
+                ).format(raw),
+                (duplicate_or_missing,),
+            )
+            with pytest.raises(ShadowSwapError, match="SWAP_EXECUTION_FAILED"):
+                adapter.materialize(sales)
+            w.execute(
+                sql.SQL(
+                    "DELETE FROM {} WHERE customer_phone_hash = 'fixture-invalid-order'"
+                ).format(raw)
+            )
+            # The previous private generation must still match its stored OID and source.
+            with adapter.inspect(sales) as restored:
+                assert restored.report.row_count == 1005 and restored.report.masking_verified
 
 
 @pytest.mark.integration

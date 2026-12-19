@@ -116,6 +116,16 @@ def governance_router(
             result = await assistant.query(scoped, payload, trace, billing=session)
         if recheck_session_on_publish:
             await run_in_threadpool(require_principal, request.headers.get("authorization"))
+        # An HTTP 200 may represent a degraded answer. Publish bounded metadata only.
+        panel = result.sql_panel
+        if panel is None:
+            sql_result = "missing" if payload.sql_override is not None else "none"
+        elif not panel.rows:
+            sql_result = "empty"
+        else:
+            sql_result = "cached" if panel.cache_hit else "rows"
+        request.scope["atlas.query_status"] = result.status
+        request.scope["atlas.query_sql"] = sql_result
         return result
 
     def ingest_writer(principal: Caller) -> Principal:

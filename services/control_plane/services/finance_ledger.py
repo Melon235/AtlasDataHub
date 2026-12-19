@@ -142,13 +142,21 @@ def load_page(
     return result
 
 
-def _new_entries(tx: Tx, book: Book, batch: SettlementBatch) -> dict[str, Payment]:
+def _new_entries(
+    tx: Tx, book: Book, batch: SettlementBatch, *, require_new: bool
+) -> dict[str, Payment]:
     by_id: dict[str, Payment] = {}
     for value in batch.entries:
         entry = value.model_copy(update={"occurred_at": value.occurred_at.astimezone(UTC)})
         key = identity(book.tenant, batch.source, entry.event_id)
         if by_id.setdefault(key, entry) != entry:
             raise IdempotencyConflictError
+    # The manifest path requires every event to be new. Let the immutable
+    # journal's unique constraints validate that as part of the insert. On a
+    # collision, roll back the whole checkpoint. Synchronous replay still needs
+    # a content comparison before treating an old entry as a successful no-op.
+    if require_new:
+        return by_id
     prior = tx.records.lookup(Posting, list(by_id))
     for ref, row in prior.items():
         if (
@@ -191,7 +199,7 @@ def post(
 ) -> Book:
     if book.state not in ("OPEN", "CLOSED"):
         raise EntityConflictError
-    entries = _new_entries(tx, book, batch)
+    entries = _new_entries(tx, book, batch, require_new=require_new)
     if require_new and len(entries) != len(batch.entries):
         raise IdempotencyConflictError
     if not entries:
@@ -230,7 +238,11 @@ def post(
                 posted_at=now,
             )
         )
-    old = tx.records.lookup(Position, list(groups))
+    old = tx.records.positions_for_orders(
+        book.record_id, [part[0].order_id for part in groups.values()]
+    )
+    if not old.keys() <= groups.keys():
+        raise PersistenceError("Unexpected order identity")
     changes: list[tuple[Position | None, Position]] = []
     for key, part in groups.items():
         current = old.get(key)

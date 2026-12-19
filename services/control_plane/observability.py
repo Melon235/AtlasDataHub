@@ -24,7 +24,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from services.assistant.state import Status
 from services.control_plane.repositories.errors import PersistenceError
-from services.control_plane.repositories.queue_health import Category, QueueSample
+from services.control_plane.repositories.queue_health import Category, DeliveryState, QueueSample
 from services.control_plane.schemas.jobs import KINDS
 from services.control_plane.services.transactions import Factory
 from services.instrumentation import Operation, current
@@ -44,10 +44,32 @@ def queue_export(factory: Factory) -> bytes:
         with factory() as tx:
             tx.set_read_only()
             observations = tx.records.queue_health()
+            deliveries = tx.records.delivery_health()
     except PersistenceError:
         up.set(0)
         return generate_latest(registry)
     up.set(1)
+    headers = Gauge(
+        "atlas_settlement_declarations", "Live source declarations.", ("state",), registry=registry
+    )
+    remaining = Gauge(
+        "atlas_settlement_pending_parts",
+        "Declared but not posted, including any missing parts.",
+        ("state",),
+        registry=registry,
+    )
+    idle = Gauge(
+        "atlas_settlement_oldest_seconds",
+        "Time since initial declaration, seal or last posting checkpoint.",
+        ("state",),
+        registry=registry,
+    )
+    by_state = {row.state: row for row in deliveries}
+    for state in get_args(DeliveryState):
+        delivery = by_state.get(state)
+        headers.labels(state).set(delivery.count if delivery else 0)
+        remaining.labels(state).set(delivery.remaining if delivery else 0)
+        idle.labels(state).set(delivery.idle if delivery else 0.0)
     size = Gauge(
         "atlas_queue_items",
         "Due items and unresolved failures.",
@@ -192,7 +214,11 @@ class RequestMetrics:
             finally:
                 current.reset(token)
                 route = getattr(scope.get("route"), "path", None) or "unmatched"
-                if scope.get("atlas.capacity") in ("QUERY_CAPACITY", "HTTP_CAPACITY"):
+                if scope.get("atlas.capacity") in (
+                    "QUERY_CAPACITY",
+                    "HTTP_CAPACITY",
+                    "SETTLEMENT_CAPACITY",
+                ):
                     monitor.shed.labels(scope["atlas.capacity"]).inc()
                     route = "admission"
                 outcome = f"{status // 100}xx" if complete else "incomplete"

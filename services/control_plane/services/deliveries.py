@@ -126,6 +126,7 @@ class DeliveryService:
                 (ref, subject, ordinal, body.model_dump(mode="json")),
                 (book.domain_id,),
                 mutate,
+                immutable_id=part_key(subject, ordinal) if ordinal else None,
             )
             scope.confirm(tx)
             return result
@@ -204,16 +205,6 @@ class DeliveryService:
             if not row.inherited < ordinal <= row.declaration.parts:
                 raise ScopeValidationError
             _check_scope(book, body, row.declaration)
-            previous = tx.records.find(DeliveryPart, slot)
-            if previous:
-                if (
-                    previous.delivery_id != row.record_id
-                    or previous.stamp() != evidence
-                    or previous.sender != actor
-                    or previous.authority != authority
-                ):
-                    raise IdempotencyConflictError
-                return previous
             part = DeliveryPart(
                 record_id=slot,
                 delivery_id=delivery,
@@ -225,8 +216,17 @@ class DeliveryService:
                 received_at=tx.records.now(),
                 batch=body,
             )
-            tx.records.add(part)
-            return part
+            if tx.records.insert_new(part):
+                return part
+            previous = tx.records.get(DeliveryPart, slot)
+            if (
+                previous.delivery_id != row.record_id
+                or previous.stamp() != evidence
+                or previous.sender != actor
+                or previous.authority != authority
+            ):
+                raise IdempotencyConflictError
+            return previous
 
         return self._write(
             p, ref, key, body, "delivery_part", add, subject=delivery, ordinal=ordinal

@@ -46,7 +46,7 @@ def snapshot(revision: str, fixtures: Sequence[str]) -> Iterator[Path]:
         yield work
 
 
-def run(work: Path, selector: str, **params: str) -> None:
+def run(work: Path, selector: str, *, capture: bool = False, **params: str) -> str:
     env = {
         key: os.environ[key]
         for key in ("HOME", "PATH", "LANG", "XDG_RUNTIME_DIR")
@@ -59,12 +59,23 @@ def run(work: Path, selector: str, **params: str) -> None:
         PYTEST_ADDOPTS=f'-k "{selector}" --tb=short -s',
         **params,
     )
-    subprocess.run(
+    proc = subprocess.run(
         [sys.executable, "-m", "scripts.run_disposable_integration"],
-        check=True,
         cwd=work,
         env=env,
+        text=True,
+        stdout=subprocess.PIPE if capture else None,
+        stderr=subprocess.STDOUT if capture else None,
     )
+    output = proc.stdout or ""
+    if proc.returncode:
+        for line in output.splitlines():
+            if line.startswith(
+                ("FAILED tests/", "ERROR tests/", "tests/integration/", "mixed ", "plan ")
+            ):
+                print(line[:300], file=sys.stderr)
+        proc.check_returncode()
+    return output
 
 
 def main() -> None:

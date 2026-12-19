@@ -14,18 +14,22 @@ from services.control_plane.repositories.errors import (
     ConcurrentWriteConflictError,
     EntityConflictError,
     EntityNotFoundError,
+    IdempotencyConflictError,
     PersistenceError,
     TransactionRequiredError,
 )
 from services.control_plane.repositories.postgres import SqlConnection, database_errors
 from services.control_plane.repositories.queue_health import (
+    DELIVERY_HEALTH,
     QUEUE_HEALTH,
+    DeliverySample,
     QueueSample,
+    memory_deliveries,
     memory_health,
 )
 from services.control_plane.schemas.deliveries import MAX_PARTS, Delivery, DeliveryPart, PartStamp
 from services.control_plane.schemas.exports import ExportPart, Retention
-from services.control_plane.schemas.finance import Position
+from services.control_plane.schemas.finance import Position, Posting
 from services.control_plane.schemas.jobs import KINDS, Job, Outbox, WorkerLane, assigned_lane
 from services.control_plane.schemas.operations import VersionedRecord
 from services.control_plane.schemas.quota import Charge
@@ -40,7 +44,9 @@ PURGE_BATCH = 32
 class RecordRepository(Protocol):
     def now(self) -> datetime: ...
     def queue_health(self) -> list[QueueSample]: ...
+    def delivery_health(self) -> list[DeliverySample]: ...
     def try_gate(self, key: int) -> bool: ...
+    def delivery_candidates(self) -> list[tuple[str, str, str]]: ...
     def take_due(self, model: type[R], *, lane: WorkerLane = "all") -> R | None: ...
     def page(
         self,
@@ -62,6 +68,7 @@ class RecordRepository(Protocol):
     def part_index(self, delivery: str, first: int, through: int) -> list[PartStamp]: ...
     def part_for_byte(self, ref: str, offset: int) -> ExportPart: ...
     def purge_parts(self, ref: str) -> int: ...
+    def positions_for_orders(self, book: str, orders: Sequence[int]) -> dict[str, Position]: ...
     def discard_orders(self, ref: str) -> list[Position]: ...
     def save(self, item: VersionedRecord) -> None: ...
 
@@ -90,6 +97,15 @@ def _check_range(first: int, through: int) -> None:
         raise PersistenceError("Out of range delivery page")
 
 
+def _check_orders(orders: Sequence[int]) -> None:
+    if (
+        not 1 <= len(orders) <= 200
+        or len(set(orders)) != len(orders)
+        or any(type(n) is not int or not 1 <= n < 2**63 for n in orders)
+    ):
+        raise PersistenceError("Invalid order batch")
+
+
 def _check_keys(keys: Sequence[str]) -> None:
     if not 1 <= len(keys) <= 200 or len(set(keys)) != len(keys):
         raise PersistenceError("Invalid key batch")
@@ -99,6 +115,12 @@ def _check_updates(items: Sequence[VersionedRecord]) -> None:
     _check_keys([r.record_id for r in items])
     if any(type(row) is not type(items[0]) or row.version < 2 for row in items):
         raise PersistenceError("Invalid update batch")
+    if isinstance(items[0], Position):
+        if any(
+            not isinstance(item, Position) or item.book_id != items[0].book_id for item in items
+        ):
+            raise PersistenceError("A position batch must belong to the same book")
+        _check_orders([item.order_id for item in items if isinstance(item, Position)])
 
 
 class _Records:
@@ -112,6 +134,8 @@ class _Records:
 
     def add(self, item: VersionedRecord) -> None:
         if not self.insert_new(item):
+            if isinstance(item, Posting):
+                raise IdempotencyConflictError
             raise EntityConflictError
 
     def find(self, model: type[R], key: str) -> R | None:
@@ -138,6 +162,9 @@ class MemoryRecords(_Records):
 
     def queue_health(self) -> list[QueueSample]:
         return memory_health(self._current().values(), self.now())
+
+    def delivery_health(self) -> list[DeliverySample]:
+        return memory_deliveries(self._current().values(), self.now())
 
     def part_index(self, delivery: str, first: int, through: int) -> list[PartStamp]:
         _check_range(first, through)
@@ -166,6 +193,15 @@ class MemoryRecords(_Records):
                 return row
         raise PersistenceError("Missing export bytes")
 
+    def positions_for_orders(self, book: str, orders: Sequence[int]) -> dict[str, Position]:
+        _check_orders(orders)
+        wanted = set(orders)
+        return {
+            r.record_id: r
+            for r in self._current().values()
+            if isinstance(r, Position) and r.book_id == book and r.order_id in wanted
+        }
+
     def discard_orders(self, ref: str) -> list[Position]:
         rows = self._current()
         batch = sorted(
@@ -190,6 +226,18 @@ class MemoryRecords(_Records):
             del rows[(ExportPart.table, item.record_id)]
         return len(batch)
 
+    def delivery_candidates(self) -> list[tuple[str, str, str]]:
+        now = self.now()
+        rows = sorted(
+            (
+                row
+                for row in self._current().values()
+                if isinstance(row, Delivery) and row.state == "READY" and row.ready_at <= now
+            ),
+            key=lambda row: (row.ready_at, row.record_id),
+        )
+        return [(row.tenant, row.book_id, row.record_id) for row in rows[:64]]
+
     def take_due(self, model: type[R], *, lane: WorkerLane = "all") -> R | None:
         now = self.now()
         candidates = []
@@ -201,16 +249,12 @@ class MemoryRecords(_Records):
             if isinstance(item, Outbox) and lane != "all" and item.lane != lane:
                 continue
             if (
-                not isinstance(
-                    item, (Job, Outbox, Charge, Alarm, Fanout, DisputeFanout, Retention, Delivery)
-                )
+                not isinstance(item, (Job, Outbox, Charge, Alarm, Fanout, DisputeFanout, Retention))
                 or item.table != model.table
             ):
                 continue
             if item.ready_at <= now and item.state in (
-                ("READY",)
-                if isinstance(item, Delivery)
-                else ("HELD",)
+                ("HELD",)
                 if isinstance(item, Retention)
                 else ("PENDING",)
                 if isinstance(item, Outbox)
@@ -317,6 +361,12 @@ class PostgresRecords(_Records):
             raise PersistenceError("Invalid control transaction gate")
         return bool(rows[0]["acquired"])
 
+    def delivery_health(self) -> list[DeliverySample]:
+        try:
+            return [DeliverySample.model_validate(row) for row in self._rows(DELIVERY_HEALTH, ())]
+        except ValidationError:
+            raise PersistenceError("Invalid settlement queue snapshot") from None
+
     def queue_health(self) -> list[QueueSample]:
         # The metrics endpoint owns a dedicated read-only transaction.
         self._rows(sql.SQL("SELECT set_config('statement_timeout', '1500ms', true)").format(), ())
@@ -374,6 +424,17 @@ class PostgresRecords(_Records):
         ).format()
         return len(self._rows(query, (ref, PURGE_BATCH)))
 
+    def delivery_candidates(self) -> list[tuple[str, str, str]]:
+        rows = self._rows(
+            sql.SQL(
+                "SELECT tenant,book_id,record_id FROM finance_deliveries "
+                "WHERE state='READY' AND ready_at<=statement_timestamp() "
+                "ORDER BY ready_at,record_id LIMIT 64"
+            ).format(),
+            (),
+        )
+        return [(r["tenant"], r["book_id"], r["record_id"]) for r in rows]
+
     def take_due(self, model: type[R], *, lane: WorkerLane = "all") -> R | None:
         state: sql.Composable
         if model.table == Outbox.table:
@@ -384,8 +445,6 @@ class PostgresRecords(_Records):
             state = sql.SQL("state IN ('WAITING','RESERVED','SENT')")
         elif model.table in (Alarm.table, Fanout.table, DisputeFanout.table):
             state = sql.SQL("state='WAITING'")
-        elif model.table == Delivery.table:
-            state = sql.SQL("state='READY'")
         elif model.table == Retention.table:
             state = sql.SQL("state='HELD'")
         elif model.table == Job.table:
@@ -456,6 +515,22 @@ class PostgresRecords(_Records):
     def add_many(self, items: Sequence[VersionedRecord]) -> None:
         _check_batch(items)
         fields = list(type(items[0]).model_fields)
+        model = type(items[0])
+        if model in (Position, Posting):
+            # Preserve Pydantic validation; transmit one recordset instead of
+            # binding thousands of individual values for every fresh page.
+            data = [model.model_validate(item).model_dump(mode="json") for item in items]
+            columns = sql.SQL(",").join(map(sql.Identifier, fields))
+            clause = sql.SQL("ON CONFLICT DO NOTHING") if model is Posting else sql.SQL("")
+            statement = sql.SQL(
+                "INSERT INTO {0} ({1}) SELECT {1} FROM jsonb_populate_recordset(NULL::{0},%s) "
+                "{2} RETURNING 1"
+            ).format(sql.Identifier(model.table), columns, clause)
+            if len(self._rows(statement, (Jsonb(data),))) != len(items):
+                if model is Posting:
+                    raise IdempotencyConflictError
+                raise PersistenceError("Incomplete order import")
+            return
         placeholders = sql.SQL("({})").format(sql.SQL(",").join(sql.Placeholder() for _ in fields))
         query = sql.SQL("INSERT INTO {} ({}) VALUES {} RETURNING 1").format(
             sql.Identifier(items[0].table),
@@ -476,6 +551,16 @@ class PostgresRecords(_Records):
             row["record_id"]: self._decode(model, row) for row in self._rows(query, (list(keys),))
         }
 
+    def positions_for_orders(self, book: str, orders: Sequence[int]) -> dict[str, Position]:
+        _check_orders(orders)
+        query = sql.SQL(
+            "SELECT * FROM finance_positions WHERE book_id=%s AND order_id=ANY(%s::bigint[])"
+        ).format()
+        return {
+            r["record_id"]: self._decode(Position, r)
+            for r in self._rows(query, (book, list(orders)))
+        }
+
     def save_many(self, items: Sequence[VersionedRecord]) -> None:
         _check_updates(items)
         model = type(items[0])
@@ -485,11 +570,23 @@ class PostgresRecords(_Records):
             for f in model.model_fields
             if f != "record_id"
         )
+        where = sql.SQL("dst.record_id=src.record_id")
+        params: tuple[object, ...] = (Jsonb(data),)
+        if model is Position:
+            # Join on the physical business key used to load this page. Also
+            # compare the immutable identity before applying any version change.
+            # The source already enumerates the exact order IDs. Adding ANY
+            # here can cause a repeated bitmap scan on freshly loaded books.
+            where = sql.SQL(
+                "dst.book_id=%s AND dst.book_id=src.book_id AND dst.order_id=src.order_id "
+                "AND dst.record_id IS NOT DISTINCT FROM src.record_id"
+            )
+            params += (data[0]["book_id"],)
         query = sql.SQL(
             "UPDATE {} AS dst SET {} FROM jsonb_populate_recordset(NULL::{},%s) AS src "
-            "WHERE dst.record_id=src.record_id AND dst.version=src.version-1 RETURNING dst.record_id"
-        ).format(sql.Identifier(model.table), updates, sql.Identifier(model.table))
-        if len(self._rows(query, (Jsonb(data),))) != len(items):
+            "WHERE {} AND dst.version=src.version-1 RETURNING dst.record_id"
+        ).format(sql.Identifier(model.table), updates, sql.Identifier(model.table), where)
+        if len(self._rows(query, params)) != len(items):
             raise ConcurrentWriteConflictError
 
     def save(self, item: VersionedRecord) -> None:

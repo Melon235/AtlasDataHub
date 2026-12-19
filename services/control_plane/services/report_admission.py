@@ -17,8 +17,12 @@ class _Busy(Exception):
     pass
 
 
+def try_enter(tx: Tx, scope: str) -> bool:
+    return tx.records.try_gate(int(identity("report-admission", scope)[:15], 16))
+
+
 def enter(tx: Tx, scope: str) -> None:
-    if not tx.records.try_gate(int(identity("report-admission", scope)[:15], 16)):
+    if not try_enter(tx, scope):
         raise _Busy
 
 

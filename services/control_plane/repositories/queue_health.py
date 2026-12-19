@@ -8,6 +8,7 @@ from psycopg import sql
 from pydantic import Field
 
 from services.control_plane.schemas.contracts import FrozenContractModel
+from services.control_plane.schemas.deliveries import Delivery
 from services.control_plane.schemas.exports import Retention
 from services.control_plane.schemas.jobs import KINDS, Job, Lane, Outbox, assigned_lane
 from services.control_plane.schemas.operations import VersionedRecord
@@ -113,3 +114,40 @@ def _aggregate() -> sql.Composed:
 
 
 QUEUE_HEALTH = _aggregate()
+
+DeliveryState = Literal["RECEIVING", "READY", "BLOCKED"]
+
+
+class DeliverySample(FrozenContractModel):
+    state: DeliveryState
+    count: int = Field(ge=0)
+    remaining: int = Field(ge=0)
+    idle: float = Field(ge=0, allow_inf_nan=False)
+
+
+def memory_deliveries(rows: Iterable[VersionedRecord], now: datetime) -> list[DeliverySample]:
+    counts: dict[DeliveryState, tuple[int, int, float]] = {}
+    for row in rows:
+        if isinstance(row, Delivery) and row.state in ("RECEIVING", "READY", "BLOCKED"):
+            n, left, age = counts.get(row.state, (0, 0, 0.0))
+            counts[row.state] = (
+                n + 1,
+                left + row.declaration.parts - row.processed,
+                max(age, (now - row.ready_at).total_seconds()),
+            )
+    return [
+        DeliverySample(state=k, count=n, remaining=left, idle=age)
+        for k, (n, left, age) in counts.items()
+    ]
+
+
+# The declaration is tiny and does not include any event payload. Read only
+# active headers, never join the potentially multi-million-row journal.
+DELIVERY_HEALTH = sql.SQL("""
+    SELECT state,count(*) AS count,
+        sum((declaration->>'parts')::integer-processed)::bigint AS remaining,
+        greatest(0,extract(epoch FROM statement_timestamp()-min(ready_at)))::float8 AS idle
+    FROM finance_deliveries
+    WHERE state IN ('RECEIVING','READY','BLOCKED')
+    GROUP BY state
+""").format()

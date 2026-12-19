@@ -129,7 +129,9 @@ def isolated(env: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> Iterator[t
             command.upgrade(Config("alembic.ini"), "head")
             yield scoped, schema
         finally:
-            c.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(name))
+            # An opt-in restart can invalidate the original setup connection.
+            with psycopg.connect(dsn, autocommit=True) as cleanup:
+                cleanup.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(name))
 
 
 @pytest.mark.integration
@@ -248,11 +250,12 @@ def pipeline(env: dict[str, str]) -> Iterator[Pipeline]:
             yield p
         finally:
             # The existing live generation, when retired, has this unique test-only prefix.
-            for schema, table in c.execute(
-                "SELECT schemaname,tablename FROM pg_tables WHERE schemaname IN ('raw_restricted','derived','staging_derived') AND (tablename=ANY(%s) OR starts_with(tablename,%s))",
-                ([stem, stem + "_stg"], stem + "__prev_"),
-            ).fetchall():
-                c.execute(sql.SQL("DROP TABLE {}").format(sql.Identifier(schema, table)))
+            with psycopg.connect(env["WAREHOUSE_WRITER_DSN"], autocommit=True) as cleanup:
+                for schema, table in cleanup.execute(
+                    "SELECT schemaname,tablename FROM pg_tables WHERE schemaname IN ('raw_restricted','derived','staging_derived') AND (tablename=ANY(%s) OR starts_with(tablename,%s))",
+                    ([stem, stem + "_stg"], stem + "__prev_"),
+                ).fetchall():
+                    cleanup.execute(sql.SQL("DROP TABLE {}").format(sql.Identifier(schema, table)))
 
 
 @pytest.mark.integration

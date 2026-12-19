@@ -1,14 +1,29 @@
 # 报表高峰期的部署与排查
 
-场景是月末同一时段查月报、做临时分析和批量导出。先确保质量检查和权限到期能按时处理，再评估通知积压能否在业务时限内清空。实测范围见 [Stage 16](../stages/stage-16-report.md)。
+场景是月末同一时段查月报、做临时分析和批量导出。先确保质量检查和权限到期能按时处理，再评估通知积压能否在业务时限内清空。参见[报表容量报告](../stages/stage-16-report.md)与[结算写入对照](../benchmarks/settlement-mixed.md)。
 
 ## 上线顺序
 
 1. 在受控环境执行 `uv sync --frozen`，按 [配置样例](../../deploy/.env.example) 分别注入数据库、短效 JWT、缓存、导出和监控凭据。共享业务 API 使用 `ATLAS_SHARED_SESSIONS=1`。本地工作台另起进程。
 2. 备份控制库，暂停 API 写入、调度及全部消费者，执行 `make migrate`。迁移 `20261219_0011` 暂时独占锁定发件箱与任务表，按任务种类回填发件箱分组、补索引并新增接管次数。旧任务历史的接管次数从零起算。无对应任务或种类未知的发件箱会阻止迁移，先核对备份与事件来源。迁移 `20261219_0012` 增加交付清单和逐批回执，保留存量账本的处理方式。启用新账本后禁止降级丢弃清单。所有 API 副本统一配置 `ATLAS_SETTLEMENT_SOURCES`，详见[结算接入指南](settlement-intake.md)。在大库预演锁表时间和存储增量。
-3. 用同一版代码启动 API 和消费者。Compose 的 `worker` 或 `full` 配置包含 `worker`、`notification-worker` 与 `settlement-worker`。需要导出时另加 `exports` 配置，按 [受限账户设置](../stages/stage-13-report.md) 配置导出进程。仅启用 `core` 不会消费异步任务。
+3. 先按下节配置结算专用账号，再用同一版代码启动 API 和消费者。Compose 的 `worker` 或 `full` 配置包含 `worker`、`notification-worker` 与 `settlement-worker`。需要导出时另加 `exports` 配置，按 [受限账户设置](../stages/stage-13-report.md) 配置导出进程。仅启用 `core` 不会消费异步任务。
 4. 先看所有副本抓取是否成功和队列快照是否可用。提交一笔质量检查和一笔通知，确认待派发、就绪和过期租约都能归零。再逐步恢复流量。
 5. 需要回退时，先停写并停止调度及全部消费者。只要已创建要求来源清单的账本或存在交付记录，迁移就会拒绝回到 `0011`。此时保留 `0012`，修复后用兼容版本恢复。确实没有这两类数据时，才可退回 `0011` 再重启对应版本。继续退到 `0010` 还会丢失新增的接管计数，先保存统计。保留有账务数据的 Stage 15 表。
+
+## 结算消费者的数据库权限
+
+迁移完成后，管理员通过现有的凭据管理流程创建普通登录角色 `atlas_settlement_worker`。禁用角色继承，不授予其他角色的成员资格。单独授予控制库连接权限。由应用表所有者连接 `control_plane`，确认搜索路径指向受信任的应用 schema 后执行[授权脚本](../../deploy/settlement-worker-grants.sql)。
+
+```sql
+GRANT CONNECT ON DATABASE control_plane TO atlas_settlement_worker;
+```
+
+```bash
+# 通过本机已配置的 psql 服务项选择控制库所有者
+psql -X -v ON_ERROR_STOP=1 -d service=control_owner -f deploy/settlement-worker-grants.sql
+```
+
+结算进程需要读取清单与账本、核对当前授权及报表范围、更新订单与进度、追加凭据和审计。它不需要数仓连接、用户会话表、导出分块或文件密钥。Compose 只将 `SETTLEMENT_CONTROL_PLANE_DSN` 作为该进程的 `CONTROL_PLANE_POSTGRES_DSN`，未配置时无法启动。自建进程时也须单独注入上述专用连接。授权脚本适用于新角色，不能自动收回历史上通过其他路径取得的权限。上线时另核查实际角色成员关系和访问范围。
 
 分别在四个独立进程中注入对应环境变量并运行以下命令。专用导出进程使用受限身份。
 
@@ -30,10 +45,12 @@ uv run --frozen --offline python -m services.control_plane.delivery_worker
 
 ## 容量怎么分配
 
-- 每个 API 进程默认允许 16 个在途 HTTP 请求，其中临时问数最多 8 个。用 `ATLAS_HTTP_INFLIGHT` 和 `ATLAS_QUERY_INFLIGHT` 分别设置，满足 `1 ≤ 问数 < 总量 ≤ 1024`。在入口被拒的请求返回 429 和 `Retry-After: 1`，没有占用控制库连接或模型预算。健康检查和抓取使用独立入口。
+- 每个 API 进程默认允许 16 个在途 HTTP 请求，其中临时问数最多 8 个，结算批量上传及同步入账最多 7 个。分别由 `ATLAS_HTTP_INFLIGHT`、`ATLAS_QUERY_INFLIGHT` 和 `ATLAS_SETTLEMENT_INFLIGHT` 设置。后两类各至少 1 个且低于总量，总量上限 1,024。两类合计最多占总量减 1。普通请求仍可能占满总量。在入口被拒的请求返回 429 和 `Retry-After: 1`，没有占用控制库连接或模型预算。健康检查和抓取使用独立入口。
 - `ATLAS_CONTROL_DB_SLOTS` 为每个进程的连接上限。先从数据库预算中留出运维、迁移、调度和 MCP 的连接，再按 API 进程数分配。压测给 API 总共 12 条连接，4 个进程每个 3 条。进程池按需创建连接，等待上限 2 秒，最多排 64 个等待者。进程间不互借空闲连接。
 - 入口限制只控制单个进程。用户、部门和租户的模型配额另在共享账本结算。扩容后总入口名额也会变大，调节时一并检查模型限额、数据库等待和共享数仓负载。
 - 重试需区分失败原因。容量拒绝可按响应建议加随机退避，写操作保留相同幂等键。外部调用结果未知时先按回执核销。SQL 的 `TERMINAL_BLOCK` 终止并审计，不进入重试或改写。
+
+- Compose 中用 `ATLAS_POSTING_PARTS` 设置结算事务最多处理的连续批数（1 到 4，默认 4），用 `ATLAS_POSTING_ADMISSION` 设置竞争范围（默认 `tenant`，也可选 `book`）。独立进程使用对应参数 `--max-parts` 和 `--admission`。每个进程只使用一个数据库连接名额。调整时先停止旧消费者，确保所有副本配置一致，复查未完成清单。若单次持锁时间过长，先将批数降到 1，再观察入账和关账延迟。
 
 ## 抓取和追踪
 
@@ -67,6 +84,19 @@ uv run --frozen --offline python -m services.control_plane.delivery_worker
 Linux 部署还会采集每个 API 进程的 CPU 时间和常驻内存。CPU 按进程时间增量除以墙钟时间估算平均核数。RSS 含共享页，不能把多个副本 RSS 之和当成主机实际占用。在缺少 `/proc` 的环境中这两项可能不可用。
 
 上述阈值供本机演练使用，部署后应按实际业务目标和正常负载重新设定。规则不会自动发送消息给外部人员。
+
+## 结算进度与恢复
+
+先确认 `atlas_queue_snapshot_up` 正常。抓取失败时不会用零代替未知的积压。各副本看到同一控制库，按集群和状态取最大值。指标不携带租户、账本、批号或金额。
+
+| 观测 | 建议处理 |
+|---|---|
+| `atlas_settlement_declarations` 的 RECEIVING 持续存在 | 找签发人核对缺批、内容和封单。等待上游不等于消费者超时 |
+| `atlas_settlement_pending_parts` 增长 | 这是声明批数减已提交批数的总和。RECEIVING 包括尚未到达的批次，也包括已接收、尚未封单的批次 |
+| `atlas_settlement_oldest_seconds` 的 READY 大于 180 秒并持续 2 分钟 | 检查结算进程、连接、同一账本上的提交和最后一份入账回执。计时从封单或上次推进算起 |
+| BLOCKED 清单存在超过 1 分钟 | 由财务按[补传和换版流程](settlement-intake.md)复核。保留历史和已入账前缀，不手动跳过批次 |
+
+连接中断后重新启动结算进程，由已提交游标确定下一批。恢复时交叉检查未决数、流水和入账回执。Redis 故障期间按原策略处理冷查询，不将超时当作取得缓存租约。恢复后租约仍可能存活，观察拒绝原因并稍后再试。命令 `make test-recovery` 只会重启或暂停它自身创建的临时实例，使用缓存镜像，不指向 Compose 里的服务。
 
 ## 在本机验证配置
 

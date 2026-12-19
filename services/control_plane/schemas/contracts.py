@@ -25,13 +25,16 @@ _TRACE_ID_SAFE_RE = re.compile(r"^[A-Za-z0-9_-]{8,96}$")
 _RULE_ID_RE = re.compile(r"^(SEC-(0[1-9]|1[0-9]|20)|AUTH-0[1-4])$")
 
 
+_SURROGATES = re.compile(r"[\ud800-\udfff]")
+
+
 def _validate_unicode_scalar_text(text: str) -> str:
-    for ch in text:
-        code = ord(ch)
-        if 0xD800 <= code <= 0xDFFF:
-            raise ValueError("UTF-16 surrogate characters are forbidden in contract strings")
-        if code == 0:
-            raise ValueError("NUL bytes are forbidden in contract strings")
+    # Validate even ASCII identifiers for NUL. Only non-ASCII text can contain
+    # a surrogate. Both checks run in C instead of iterating through every ID.
+    if "\x00" in text:
+        raise ValueError("NUL bytes are forbidden in contract strings")
+    if not text.isascii() and _SURROGATES.search(text):
+        raise ValueError("UTF-16 surrogate characters are forbidden in contract strings")
     return text
 
 

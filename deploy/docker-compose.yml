@@ -80,6 +80,7 @@ services:
       ATLAS_SHARED_SESSIONS: "${ATLAS_SHARED_SESSIONS:-0}"
       ATLAS_HTTP_INFLIGHT: "${ATLAS_HTTP_INFLIGHT:-16}"
       ATLAS_QUERY_INFLIGHT: "${ATLAS_QUERY_INFLIGHT:-8}"
+      ATLAS_SETTLEMENT_INFLIGHT: "${ATLAS_SETTLEMENT_INFLIGHT:-7}"
       ATLAS_METRICS_TOKEN: "${ATLAS_METRICS_TOKEN:-}"
       ATLAS_OTLP_TRACES_URL: "${ATLAS_OTLP_TRACES_URL:-}"
       ATLAS_TRACE_SAMPLE_RATIO: "${ATLAS_TRACE_SAMPLE_RATIO:-0.05}"
@@ -128,11 +129,11 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile.api
     profiles: ["worker", "full"]
-    restart: unless-stopped
+    restart: "on-failure:3"
     mem_limit: 384m
-    command: ["python", "-m", "services.control_plane.delivery_worker"]
+    command: ["python", "-m", "services.control_plane.delivery_worker", "--max-parts", "${ATLAS_POSTING_PARTS:-4}", "--admission", "${ATLAS_POSTING_ADMISSION:-tenant}"]
     environment:
-      CONTROL_PLANE_POSTGRES_DSN: "postgresql://${POSTGRES_USER:-atlas_admin}:${POSTGRES_PASSWORD}@postgres:5432/control_plane"
+      CONTROL_PLANE_POSTGRES_DSN: "${SETTLEMENT_CONTROL_PLANE_DSN:-}"
       ATLAS_CONTROL_DB_SLOTS: "1"
     depends_on:
       postgres:

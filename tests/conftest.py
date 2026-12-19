@@ -20,6 +20,7 @@ def pytest_configure(config: pytest.Config) -> None:
             "ATLAS_METRICS_TOKEN",
             "ATLAS_HTTP_INFLIGHT",
             "ATLAS_QUERY_INFLIGHT",
+            "ATLAS_SETTLEMENT_INFLIGHT",
             "ATLAS_OTLP_TRACES_URL",
             "ATLAS_TRACE_SAMPLE_RATIO",
         }:

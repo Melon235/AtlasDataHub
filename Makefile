@@ -74,7 +74,7 @@ export-corpus:
 
 .PHONY: test-backend test-disposable benchmark-exports
 test-backend:
-	$(UV_RUN_OFFLINE) pytest -q tests/stage7 tests/stage8 tests/stage9 tests/stage10 tests/stage11 tests/stage12 tests/stage13 tests/stage14 tests/stage15 tests/stage16 tests/stage17
+	$(UV_RUN_OFFLINE) pytest -q tests/stage7 tests/stage8 tests/stage9 tests/stage10 tests/stage11 tests/stage12 tests/stage13 tests/stage14 tests/stage15 tests/stage16 tests/stage17 tests/stage18
 
 test-disposable:
 	$(UV_RUN_OFFLINE) python -m scripts.run_disposable_integration
@@ -126,6 +126,35 @@ benchmark-verifier:
 
 benchmark-quarter-legacy:
 	ATLAS_TEST_PERIOD_ORDERS=$(PERIOD_ORDERS) $(UV_RUN_OFFLINE) python -m scripts.run_settlement_baseline
+
+.PHONY: benchmark-quarter-rotations
+ROTATION_ORDERS ?= 10003
+benchmark-quarter-rotations:
+	$(UV_RUN_OFFLINE) python -m scripts.compare_quarters --orders "$(ROTATION_ORDERS)"
+
+.PHONY: benchmark-order-plans
+benchmark-order-plans:
+	@set -e; for stats in fresh analyzed; do \
+		ATLAS_TEST_PLAN_ORDERS=10800 ATLAS_TEST_PLAN_STATS=$$stats \
+		PYTEST_ADDOPTS='-k position_update_plan -s' $(MAKE) test-disposable; \
+	done
+
+.PHONY: test-recovery benchmark-mixed benchmark-settlement
+test-recovery:
+	$(UV_RUN_OFFLINE) python -m scripts.run_disposable_integration --recovery
+
+MIXED_ORDERS ?= 20000
+MIXED_SENDERS ?= 6
+MIXED_SECONDS ?= 30
+MIXED_RATE ?= 15
+benchmark-mixed:
+	ATLAS_TEST_PERIOD_ORDERS=$(MIXED_ORDERS) ATLAS_TEST_SENDERS=$(MIXED_SENDERS) \
+	ATLAS_TEST_MIXED_SECONDS=$(MIXED_SECONDS) ATLAS_TEST_MIXED_RATE=$(MIXED_RATE) \
+	PYTEST_ADDOPTS='-k mixed_settlement -s' $(MAKE) test-disposable
+
+benchmark-settlement:
+	$(UV_RUN_OFFLINE) python -m scripts.compare_settlement --plans --orders $(MIXED_ORDERS) \
+		--senders $(MIXED_SENDERS) --seconds $(MIXED_SECONDS) --rate $(MIXED_RATE)
 
 .PHONY: benchmark-finance
 benchmark-finance:

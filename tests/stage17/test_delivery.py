@@ -57,7 +57,7 @@ def test_balanced_net_omission_blocks_close_before_and_during_posting() -> None:
     with exports(1) as case:
         svc, ref = open_book(case), case.report
         api = intake(case.factory)
-        worker = DeliveryWorker(case.factory)
+        worker = DeliveryWorker(case.factory, max_parts=1)
         book = svc.get(MAKER, ref).book
         assert book.required_sources == ("ERP",)
         with pytest.raises(EntityConflictError):

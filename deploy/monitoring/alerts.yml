@@ -81,3 +81,17 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: "入口容量拒绝比例持续超过百分之三"
+      - alert: AtlasSettlementStalled
+        expr: |
+          max by (cluster) (atlas_settlement_oldest_seconds{job="atlas-control",state="READY"}) > 180
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "结算清单已封单，超过三分钟没有入账进展，请检查消费者和控制库"
+      - alert: AtlasSettlementBlocked
+        expr: |
+          max by (cluster) (atlas_settlement_declarations{job="atlas-control",state="BLOCKED"}) > 0
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "结算清单已挂起，请财务核对失败原因和最后一份有效回执"

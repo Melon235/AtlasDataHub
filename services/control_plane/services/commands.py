@@ -36,6 +36,8 @@ def command(
     body: object,
     domains: tuple[str, ...],
     mutate: Callable[[str], VersionedRecord],
+    *,
+    immutable_id: str | None = None,
 ) -> CommandResult:
     tenant(p)
     if not re.fullmatch("[a-zA-Z0-9_-]{8,96}", key):
@@ -43,29 +45,52 @@ def command(
     actor = account_key(p)
     record_id = identity(actor, action, key)
     fingerprint = identity(body)
-    receipt = tx.records.find(CommandReceipt, record_id)
     trace = uuid4().hex
-    if receipt:
-        if (
-            receipt.actor_key != actor
-            or receipt.action != action
-            or receipt.fingerprint != fingerprint
-        ):
-            raise IdempotencyConflictError
-        replayed = True
-    else:
-        entity = mutate(identity("entity", record_id))
-        receipt = CommandReceipt(
+
+    def create(ref: str, version: int) -> CommandReceipt:
+        return CommandReceipt(
             record_id=record_id,
             actor_key=actor,
             action=action,
             fingerprint=fingerprint,
-            entity_id=entity.record_id,
-            entity_version=entity.version,
+            entity_id=ref,
+            entity_version=version,
             original_trace=trace,
             created_at=datetime.now(UTC),
         )
-        tx.records.add(receipt)
+
+    # With an immutable deterministic target, claim the command before looking
+    # it up. Reading absent IDs first creates overlapping SERIALIZABLE predicate
+    # locks on the receipt index. Nothing is visible until the UoW commits.
+    candidate = create(immutable_id, 1) if immutable_id is not None else None
+    if candidate:
+        previous = (
+            None if tx.records.insert_new(candidate) else tx.records.get(CommandReceipt, record_id)
+        )
+    else:
+        previous = tx.records.find(CommandReceipt, record_id)
+    if previous:
+        if (
+            previous.actor_key != actor
+            or previous.action != action
+            or previous.fingerprint != fingerprint
+            or (
+                candidate
+                and (previous.entity_id != candidate.entity_id or previous.entity_version != 1)
+            )
+        ):
+            raise IdempotencyConflictError
+        receipt = previous
+        replayed = True
+    else:
+        entity = mutate(identity("entity", record_id))
+        if candidate:
+            if (entity.record_id, entity.version) != (candidate.entity_id, 1):
+                raise IdempotencyConflictError
+            receipt = candidate
+        else:
+            receipt = create(entity.record_id, entity.version)
+            tx.records.add(receipt)
         replayed = False
     audit(tx, p, action, domains, "REPLAY" if replayed else "OK", trace=trace)
     tx.records.add(CommandAttempt(record_id=trace, receipt_id=receipt.record_id))

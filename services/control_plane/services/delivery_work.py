@@ -1,12 +1,22 @@
 """One short serializable transaction owns a delivery cursor and its ledger changes."""
 
+from time import monotonic
+from typing import Literal
+
 from services.control_plane.repositories.errors import (
     EntityNotFoundError,
     IdempotencyConflictError,
 )
 from services.control_plane.repositories.protocols import ControlPlaneUnitOfWork as Tx
-from services.control_plane.schemas.contracts import AuditTraceRecord
-from services.control_plane.schemas.deliveries import Delivery, DeliveryPart, Failure, PostedPart
+from services.control_plane.schemas.contracts import AuditTraceRecord, Principal
+from services.control_plane.schemas.deliveries import (
+    ControlTotals,
+    Delivery,
+    DeliveryPart,
+    Failure,
+    PostedPart,
+)
+from services.control_plane.schemas.finance import Book
 from services.control_plane.services.delegation import resolve
 from services.control_plane.services.deliveries import (
     _check_scope,
@@ -23,9 +33,9 @@ from services.control_plane.services.errors import (
 )
 from services.control_plane.services.finance_access import access, active, role
 from services.control_plane.services.finance_ledger import post
-from services.control_plane.services.report_admission import enter, retry_busy
+from services.control_plane.services.report_admission import try_enter
 from services.control_plane.services.report_sources import StaleReport
-from services.control_plane.services.transactions import Factory, atomic, audit
+from services.control_plane.services.transactions import Factory, atomic, audit, identity
 
 
 class _Rejected(Exception):
@@ -41,37 +51,34 @@ def _block(tx: Tx, row: Delivery, failure: Failure) -> None:
     tx.records.save(row.advance(state="BLOCKED", failure=failure))
 
 
-def _apply(tx: Tx, row: Delivery) -> None:
-    ordinal = row.processed + 1
-    part = tx.records.get(DeliveryPart, part_key(row.record_id, ordinal))
+class _Split(Exception):
+    """A later part failed. Roll back before processing the first part alone."""
+
+
+def _post_one(
+    tx: Tx,
+    row: Delivery,
+    part: DeliveryPart,
+    ordinal: int,
+    book: Book,
+    sender: Principal,
+    prefix: str,
+    totals: ControlTotals,
+) -> tuple[Book, str, ControlTotals]:
     d = row.declaration
-    owner = resolve(tx, row.owner, row.tenant, row.authority)
-    sender = resolve(tx, part.sender, row.tenant, part.authority)
-    role(owner, {issuer(d.source)})
-    role(sender, {uploader(d.source)})
-    book, scope = access(tx, sender, row.book_id)
-    _, approval = access(tx, owner, row.book_id)
-    active(book, row)
     if (
-        book.state != "OPEN"
-        or row.state != "READY"
-        or part.delivery_id != row.record_id
+        part.delivery_id != row.record_id
         or part.ordinal != ordinal
+        or part.record_id != part_key(row.record_id, ordinal)
         or part.sender == row.owner
         or part.stamp() != stamp(ordinal, part.batch)
     ):
         raise ScopeValidationError
     _check_scope(book, part.batch, d)
-    prefix, totals = fold(
-        [part.stamp()], processed=row.processed, prefix=row.prefix, posted=row.posted
-    )
-    complete = ordinal == d.parts
-    if complete and (prefix, totals) != (d.digest, d.expected):
+    digest, after = fold([part.stamp()], processed=ordinal - 1, prefix=prefix, posted=totals)
+    if ordinal == d.parts and (digest, after) != (d.digest, d.expected):
         raise ScopeValidationError
-    scope.confirm(tx)
-    approval.confirm(tx)
     changed = post(tx, sender, book, part.batch, require_new=True)
-    now = tx.records.now()
     tx.records.add(
         PostedPart(
             record_id=posted_key(row.book_id, d.source, ordinal),
@@ -81,33 +88,104 @@ def _apply(tx: Tx, row: Delivery) -> None:
             delivery_id=row.record_id,
             part_id=part.record_id,
             book_version=changed.version,
-            prefix=prefix,
-            posted_at=now,
-        )
-    )
-    tx.records.save(
-        row.advance(
-            processed=ordinal,
-            posted=totals,
-            prefix=prefix,
-            ready_at=now,
-            state="POSTED" if complete else "READY",
+            prefix=digest,
+            posted_at=tx.records.now(),
         )
     )
     audit(tx, sender, "delivery_post", (book.domain_id,))
+    return changed, digest, after
+
+
+def _apply(tx: Tx, row: Delivery, limit: int) -> None:
+    deadline = monotonic() + 0.4
+    d = row.declaration
+    keys = [
+        part_key(row.record_id, i)
+        for i in range(row.processed + 1, min(row.processed + limit, d.parts) + 1)
+    ]
+    parts = tx.records.lookup(DeliveryPart, keys)
+    if len(parts) != len(keys):
+        raise ScopeValidationError
+    first = parts[keys[0]]
+    owner = resolve(tx, row.owner, row.tenant, row.authority)
+    sender = resolve(tx, first.sender, row.tenant, first.authority)
+    role(owner, {issuer(d.source)})
+    role(sender, {uploader(d.source)})
+    book, scope = access(tx, sender, row.book_id)
+    _, approval = access(tx, owner, row.book_id)
+    active(book, row)
+    if book.state != "OPEN" or row.state != "READY":
+        raise ScopeValidationError
+    processed, prefix, totals = row.processed, row.prefix, row.posted
+    for key in keys:
+        part = parts[key]
+        if (part.sender, part.authority) != (first.sender, first.authority):
+            break
+        if processed > row.processed and monotonic() >= deadline:
+            break
+        try:
+            book, prefix, totals = _post_one(
+                tx, row, part, processed + 1, book, sender, prefix, totals
+            )
+        except (IdempotencyConflictError, ScopeValidationError):
+            if processed > row.processed:
+                raise _Split from None
+            raise
+        processed += 1
+    # All parts share the same book, source, actors, authority versions and
+    # database snapshot. Check the publication fences again before commit.
+    scope.confirm(tx)
+    approval.confirm(tx)
+    tx.records.save(
+        row.advance(
+            processed=processed,
+            posted=totals,
+            prefix=prefix,
+            ready_at=tx.records.now(),
+            state="POSTED" if processed == d.parts else "READY",
+        )
+    )
 
 
 class DeliveryWorker:
-    def __init__(self, factory: Factory) -> None:
+    def __init__(
+        self,
+        factory: Factory,
+        *,
+        max_parts: int = 4,
+        admission: Literal["tenant", "book"] = "tenant",
+    ) -> None:
+        if type(max_parts) is not int or not 1 <= max_parts <= 4:
+            raise ValueError("Expected 1..4 settlement parts per transaction")
+        if admission not in ("tenant", "book"):
+            raise ValueError("Invalid settlement admission")
         self.factory = factory
+        self.max_parts = max_parts
+        self.admission = admission
 
-    def _step(self, tx: Tx) -> bool:
-        row = tx.records.take_due(Delivery)
-        if row is None:
+    def _step(self, tx: Tx, limit: int, candidates: dict[str, tuple[str, str]]) -> bool:
+        busy: set[str] = set()
+        for book, (tenant, uid) in candidates.items():
+            if self.admission == "tenant":
+                if tenant in busy:
+                    continue
+                if not try_enter(tx, identity("settlement-admission", tenant)):
+                    busy.add(tenant)
+                    continue
+            if try_enter(tx, book):
+                row = tx.records.get(Delivery, uid)
+                if (
+                    row.state != "READY"
+                    or row.tenant != tenant
+                    or row.book_id != book
+                    or row.ready_at > tx.records.now()
+                ):
+                    return False
+                break
+        else:
             return False
-        enter(tx, row.book_id)
         try:
-            _apply(tx, row)
+            _apply(tx, row, limit)
         except ReportBlocked as blocked:
             # Exit the retryable business operation. Even if recording the
             # denial conflicts, only the audit and cursor CAS may be retried.
@@ -121,8 +199,25 @@ class DeliveryWorker:
         return True
 
     def tick(self) -> bool:
+        # Scheduling hints carry no authority. A fresh transaction acquires
+        # the same book gate as close, reads the live cursor by primary key and
+        # rechecks eligibility. Never hold queue-wide reads across posting.
+        candidates: dict[str, tuple[str, str]] = {}
+        with self.factory() as schedule:
+            schedule.set_read_only()
+            for tenant, book, uid in schedule.records.delivery_candidates():
+                candidates.setdefault(book, (tenant, uid))
+        if not candidates:
+            return False
+
+        def run(limit: int) -> bool:
+            return atomic(self.factory, lambda tx: self._step(tx, limit, candidates))
+
         try:
-            return retry_busy(lambda: atomic(self.factory, self._step))
+            try:
+                return run(self.max_parts)
+            except _Split:
+                return run(1)
         except _Rejected as exc:
             # Roll back the *entire* part before parking. A successor or an
             # operator may already have moved this cursor; never overwrite it.

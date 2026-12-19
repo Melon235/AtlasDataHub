@@ -14,7 +14,7 @@ from tests.stage16.traffic import Traffic
 
 async def test_reject_before_the_handler_and_release_on_cancellation() -> None:
     app = FastAPI()
-    app.add_middleware(Admission, bounds=(2, 1))
+    app.add_middleware(Admission, bounds=(2, 1, 1))
     entered = asyncio.Event()
     hold = asyncio.Event()
     count = 0
@@ -64,13 +64,13 @@ async def test_reject_before_the_handler_and_release_on_cancellation() -> None:
 
 
 def test_budget_reserves_capacity_for_non_model_tasks(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert limits() == (16, 8)
+    assert limits() == (16, 8, 7)
     monkeypatch.setenv("ATLAS_HTTP_INFLIGHT", "6")
     monkeypatch.setenv("ATLAS_QUERY_INFLIGHT", "6")
     with pytest.raises(ValueError):
         limits()
     monkeypatch.setenv("ATLAS_QUERY_INFLIGHT", "3")
-    assert limits() == (6, 3)
+    assert limits() == (6, 3, 2)
     with pytest.raises(ValueError):
         ControlPool("unused", size=0)
 

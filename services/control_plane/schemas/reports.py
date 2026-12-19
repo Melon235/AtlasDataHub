@@ -151,6 +151,17 @@ class Ticket(VersionedRecord):
     opened_at: AwareDatetime
 
 
+class DisputeFanout(VersionedRecord):
+    """One cursor per immutable terminal ticket. No private evidence in the queue."""
+
+    table = "dispute_fanouts"
+    ticket_version: int = Field(ge=2)
+    ready_at: AwareDatetime
+    state: Literal["WAITING", "DONE"] = "WAITING"
+    cursor: str = Field(default="", pattern="^([0-9a-f]{64})?$")
+    queued: int = Field(default=0, ge=0)
+
+
 class Candidate(VersionedRecord):
     table = "report_candidates"
     ticket_id: BusinessID

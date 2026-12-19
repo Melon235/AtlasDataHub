@@ -94,7 +94,7 @@ class ExportWorker:
         self.factory = factory
         self.client = client
         self.cipher = cipher
-        self.jobs = JobService(factory, lease_seconds=lease_seconds)
+        self.jobs = JobService(factory, lease_seconds=lease_seconds, export_only=True)
 
     def _prepare(self, lease: Job) -> tuple[Export, ExportScope]:
         def prepare(tx: Tx) -> tuple[Export, ExportScope]:

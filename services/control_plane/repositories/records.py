@@ -1,6 +1,6 @@
 """Versioned relational rows on the same transaction as the catalog and audit log."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Protocol, TypeVar
 
@@ -22,6 +22,7 @@ from services.control_plane.schemas.exports import ExportPart, Retention
 from services.control_plane.schemas.jobs import Job, Outbox
 from services.control_plane.schemas.operations import VersionedRecord
 from services.control_plane.schemas.quota import Charge
+from services.control_plane.schemas.reports import DisputeFanout
 from services.control_plane.schemas.subscriptions import Alarm, Fanout
 
 R = TypeVar("R", bound=VersionedRecord)
@@ -46,6 +47,7 @@ class RecordRepository(Protocol):
     def get(self, model: type[R], key: str) -> R: ...
     def shared(self, model: type[R], key: str) -> R: ...
     def add(self, item: VersionedRecord) -> None: ...
+    def add_many(self, items: Sequence[VersionedRecord]) -> None: ...
     def insert_new(self, item: VersionedRecord) -> bool: ...
     def part_for_byte(self, ref: str, offset: int) -> ExportPart: ...
     def purge_parts(self, ref: str) -> int: ...
@@ -64,7 +66,19 @@ def _validate(
         raise PersistenceError("Invalid workflow page")
 
 
+def _check_batch(items: Sequence[VersionedRecord]) -> None:
+    if not 1 <= len(items) <= 200 or any(
+        type(row) is not type(items[0]) or row.version != 1 for row in items
+    ):
+        raise PersistenceError("Invalid new record batch")
+
+
 class _Records:
+    def add_many(self, items: Sequence[VersionedRecord]) -> None:
+        _check_batch(items)
+        for item in items:
+            self.add(item)
+
     def insert_new(self, item: VersionedRecord) -> bool:
         raise NotImplementedError
 
@@ -122,7 +136,7 @@ class MemoryRecords(_Records):
             if isinstance(item, Job) and (item.kind == "REPORT_EXPORT") != exports:
                 continue
             if (
-                not isinstance(item, (Job, Outbox, Charge, Alarm, Fanout, Retention))
+                not isinstance(item, (Job, Outbox, Charge, Alarm, Fanout, DisputeFanout, Retention))
                 or item.table != model.table
             ):
                 continue
@@ -134,7 +148,7 @@ class MemoryRecords(_Records):
                 else ("WAITING", "RESERVED", "SENT")
                 if isinstance(item, Charge)
                 else ("WAITING",)
-                if isinstance(item, (Alarm, Fanout))
+                if isinstance(item, (Alarm, Fanout, DisputeFanout))
                 else ("RUNNING", "READY", "RETRY")
             ):
                 candidates.append(item)
@@ -258,7 +272,7 @@ class PostgresRecords(_Records):
             state = sql.SQL("state='PENDING'")
         elif model.table == Charge.table:
             state = sql.SQL("state IN ('WAITING','RESERVED','SENT')")
-        elif model.table in (Alarm.table, Fanout.table):
+        elif model.table in (Alarm.table, Fanout.table, DisputeFanout.table):
             state = sql.SQL("state='WAITING'")
         elif model.table == Retention.table:
             state = sql.SQL("state='HELD'")
@@ -320,6 +334,20 @@ class PostgresRecords(_Records):
             sql.SQL(",").join(sql.Placeholder() for _ in fields),
         )
         return bool(self._rows(query, _values(item, fields)))
+
+    def add_many(self, items: Sequence[VersionedRecord]) -> None:
+        _check_batch(items)
+        fields = list(type(items[0]).model_fields)
+        placeholders = sql.SQL("({})").format(sql.SQL(",").join(sql.Placeholder() for _ in fields))
+        query = sql.SQL("INSERT INTO {} ({}) VALUES {} RETURNING 1").format(
+            sql.Identifier(items[0].table),
+            sql.SQL(",").join(map(sql.Identifier, fields)),
+            sql.SQL(",").join(placeholders for _ in items),
+        )
+        if len(self._rows(query, tuple(v for row in items for v in _values(row, fields)))) != len(
+            items
+        ):
+            raise PersistenceError("Incomplete new record batch")
 
     def save(self, item: VersionedRecord) -> None:
         fields = [f for f in type(item).model_fields if f != "record_id"]

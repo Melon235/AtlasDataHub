@@ -22,7 +22,7 @@ from services.control_plane.services.report_sources import (
     require_current,
 )
 from services.control_plane.services.transactions import account_key
-from services.data_mcp.catalog import policy_context_in_transaction
+from services.data_mcp.catalog import fixed_table_context
 from services.data_mcp.policy_compiler import PolicyCompiler, build_sql_decision_audit, order_page
 
 
@@ -58,7 +58,7 @@ def authorize_details(
         raise ScopeValidationError
     month = report.month
     table = grant.metric.target_derived_table
-    ctx = policy_context_in_transaction(tx, p, uuid4().hex, (month.domain_id,))
+    ctx = fixed_table_context(tx, p, uuid4().hex, month.domain_id, table)
     asset = ctx.assets_by_id.get(grant.source.asset_id)
     if asset is None:
         raise AuthorizationDeniedError

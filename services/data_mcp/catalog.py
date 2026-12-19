@@ -5,7 +5,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from typing import Any
 
-from services.control_plane.repositories.errors import IdempotencyConflictError
+from services.control_plane.repositories.errors import EntityNotFoundError, IdempotencyConflictError
 from services.control_plane.repositories.protocols import ControlPlaneUnitOfWork
 from services.control_plane.schemas.contracts import (
     AssetBindingSpec,
@@ -61,11 +61,12 @@ def read_policy_context(
     max_limit: int = 1000,
     *,
     include_bindings: bool = True,
+    target: str | None = None,
 ) -> PolicyCompilationContext:
     with factory() as uow:
         uow.set_read_only()
         return policy_context_in_transaction(
-            uow, principal, trace_id, domains, max_limit, include_bindings
+            uow, principal, trace_id, domains, max_limit, include_bindings, target=target
         )
 
 
@@ -76,21 +77,70 @@ def policy_context_in_transaction(
     domains: tuple[str, ...],
     max_limit: int = 1000,
     include_bindings: bool = True,
+    *,
+    target: str | None = None,
 ) -> PolicyCompilationContext:
     epochs = uow.domains.get_domain_epochs(domains)
     active = [d for d in domains if uow.domains.get_by_id(d).is_active]
-    assets = uow.data_assets.list_by_scope(active, principal.clearance)
+    if (
+        include_bindings
+        and len(domains) == len(active) == 1
+        and target
+        and re.fullmatch(r"derived\.[a-z][a-z0-9_]{0,62}", target)
+    ):
+        assets_by_id, bindings = _single_relation(uow, principal, active[0], target)
+    else:
+        assets = uow.data_assets.list_by_scope(active, principal.clearance)
+        assets_by_id = {a.asset_id: a for a in assets}
+        bindings = _physical_bindings(uow, active) if include_bindings else {}
     policies = effective_policies(uow, principal, active)
     return PolicyCompilationContext(
         principal=principal,
         trace_id=trace_id,
         effective_domains=domains,
         domain_epochs=epochs,
-        assets_by_id={a.asset_id: a for a in assets},
-        bindings_by_derived_table=_physical_bindings(uow, active) if include_bindings else {},
+        assets_by_id=assets_by_id,
+        bindings_by_derived_table=bindings,
         policies=tuple(policies),
         max_limit=max_limit,
     )
+
+
+def fixed_table_context(
+    uow: ControlPlaneUnitOfWork,
+    principal: Principal,
+    trace_id: str,
+    domain: str,
+    table: str,
+) -> PolicyCompilationContext:
+    """Only for internally constructed, fully qualified, single-table statements.
+
+    Both spellings and all competing owners must reach the compiler, including
+    bindings in domains that the requester cannot see. Never reuse a prior grant.
+    """
+    if domain not in principal.authorized_domains:
+        raise AuthorizationDeniedError
+    return policy_context_in_transaction(uow, principal, trace_id, (domain,), target=table)
+
+
+def _single_relation(
+    uow: ControlPlaneUnitOfWork, principal: Principal, domain: str, table: str
+) -> tuple[dict[str, DataAssetSpec], dict[str, tuple[AssetBindingSpec, ...]]]:
+    matches = uow.asset_bindings.find_by_derived_tables((table, table.removeprefix("derived.")))
+    grouped: dict[str, list[AssetBindingSpec]] = {}
+    for entry in matches:
+        if entry.derived_warehouse_table:
+            grouped.setdefault(entry.derived_warehouse_table, []).append(entry)
+    assets: dict[str, DataAssetSpec] = {}
+    if len(matches) == 1 and matches[0].domain_id == domain:
+        asset = uow.data_assets.get_by_id(matches[0].asset_id)
+        if (
+            asset.domain_id == domain
+            and asset.is_active
+            and principal.clearance.allows(asset.classification)
+        ):
+            assets[asset.asset_id] = asset
+    return assets, {k: tuple(v) for k, v in grouped.items()}
 
 
 def _domains(principal: Principal, requested: list[str] | None) -> tuple[str, ...]:
@@ -187,8 +237,15 @@ def metric_definition(
     domains = _domains(principal, [domain_id])
     with factory() as uow:
         uow.set_read_only()
-        ctx = policy_context_in_transaction(uow, principal, trace_id, domains)
-        metric = uow.semantic_metrics.get_by_code(domain_id, metric_code)
+        try:
+            metric = uow.semantic_metrics.get_by_code(domain_id, metric_code)
+        except EntityNotFoundError:
+            # A missing epoch remains an infrastructure failure, even on a catalog miss.
+            uow.domains.get_domain_epochs(domains)
+            raise
+        ctx = policy_context_in_transaction(
+            uow, principal, trace_id, domains, target=metric.target_derived_table
+        )
         if (
             not metric.is_active
             or metric.domain_id != domain_id

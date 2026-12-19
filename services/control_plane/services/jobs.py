@@ -53,6 +53,12 @@ class JobRejected(Exception):
         super().__init__(code)
 
 
+def event_id(
+    kind: JobKind, org: str, owner: str, domain: str, subject: str, version: int, nonce: str = ""
+) -> str:
+    return identity(org, kind, owner, domain, subject, version, nonce)
+
+
 def enqueue(
     tx: ControlPlaneUnitOfWork,
     kind: JobKind,
@@ -65,7 +71,7 @@ def enqueue(
     when: datetime | None = None,
     nonce: str = "",
 ) -> Job:
-    event = identity(org, kind, owner, domain, subject, version, nonce)
+    event = event_id(kind, org, owner, domain, subject, version, nonce)
     existing = tx.records.find(Job, event)
     if existing:
         return existing
@@ -273,13 +279,19 @@ EffectWriter = Callable[[ControlPlaneUnitOfWork, Job], str | Continuation]
 
 class JobService:
     def __init__(
-        self, factory: Factory, *, lease_seconds: float = 30, max_attempts: int = 4
+        self,
+        factory: Factory,
+        *,
+        lease_seconds: float = 30,
+        max_attempts: int = 4,
+        export_only: bool = False,
     ) -> None:
         if not 0 < lease_seconds <= 300 or not 1 <= max_attempts <= 10:
             raise ValueError("Invalid job bounds")
         self.factory = factory
         self.lease = timedelta(seconds=lease_seconds)
         self.max_attempts = max_attempts
+        self.export_only = export_only
 
     def check_quality(self, p: Principal, key: str, body: CheckQuality) -> CommandResult:
         def write(tx: ControlPlaneUnitOfWork) -> CommandResult:
@@ -395,9 +407,14 @@ class JobService:
     def relay(self) -> bool:
         def write(tx: ControlPlaneUnitOfWork) -> bool:
             tx.set_queue_claim()
+            queued = False
+            if not self.export_only:
+                from services.control_plane.services.report_work import dispatch_notices
+
+                queued = dispatch_notices(tx)
             event = tx.records.take_due(Outbox)
             if event is None:
-                return False
+                return queued
             row = tx.records.get(Job, event.record_id)
             if row.state == "PENDING":
                 row = row.advance(state="READY")

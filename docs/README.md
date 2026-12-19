@@ -11,5 +11,6 @@
 | 怎样限制并发和模型成本 | [Stage 11　用量计量与预算](stages/stage-11-report.md) | [复核](stages/stage-11-security-audit.md) |
 | 一次更正怎样通知所有订阅者 | [Stage 12　订阅、分批投递与签收](stages/stage-12-report.md) | [复核](stages/stage-12-security-audit.md) |
 | 明细导到一半退出或撤权怎么办 | [Stage 13　异步导出与授权续传](stages/stage-13-report.md) | [复核](stages/stage-13-security-audit.md) |
+| 同域资产和异议人数增长时如何控制成本 | [Stage 14　月报读取与分批关单](stages/stage-14-report.md) | [复核](stages/stage-14-security-audit.md) |
 
 [混合请求压测](benchmarks/backend-load.md) 区分已发布月报和临时问数。[明细导出实验](benchmarks/export-load.md) 区分数仓耗时、任务续跑和文件下载。[工作台基准](benchmarks/latest.md) 和 [模型运行指南](guides/real-model-runtime.md) 说明检索环境与历史测量范围。

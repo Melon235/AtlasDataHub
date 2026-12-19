@@ -246,7 +246,9 @@ class ReportService:
                     merge = identity(unique, owner)
                 matches = tx.records.page(Ticket, {"merge_key": merge}, limit=2)
                 if matches:
-                    row = matches[0]
+                    # Hold the ticket until this immutable submission commits. No late
+                    # insert may fall behind a terminal fan-out cursor.
+                    row = tx.records.shared(Ticket, matches[0].record_id)
                     if (
                         len(matches) != 1
                         or row.edition_id != base.record_id

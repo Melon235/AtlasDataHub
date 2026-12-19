@@ -755,6 +755,25 @@ def _compile(raw_sql: str, ctx: PolicyCompilationContext) -> tuple[str, tuple[st
 
 class PolicyCompiler:
     @staticmethod
+    def single_table_target(raw_sql: str) -> str | None:
+        """An optional catalog lookup hint. This never authorizes or rewrites a statement."""
+        if len(raw_sql) > 16384:
+            return None
+        try:
+            tree = normalize_identifiers(_one(raw_sql, 16384), dialect="postgres")
+            if not isinstance(tree, exp.Select) or tree.find(exp.CTE, exp.Subquery, exp.Join):
+                return None
+            tables = list(tree.find_all(exp.Table))
+            if len(tables) == 1 and not tables[0].catalog and tables[0].db == "derived":
+                name = tables[0].name
+                if re.fullmatch("[a-z][a-z0-9_]{0,62}", name):
+                    return "derived." + name
+        except (_Reject, SqlglotError, RecursionError):
+            # The normal compiler below produces the sole decision and audit.
+            return None
+        return None
+
+    @staticmethod
     def compile(
         raw_sql: str, context: PolicyCompilationContext, *, decision_id: str | None = None
     ) -> CompiledSqlDecision:

@@ -220,7 +220,12 @@ class GovernedSqlExecutionEngine:
         self, raw_sql: str, principal: Principal, trace_id: str, domains: tuple[str, ...]
     ) -> _Query:
         ctx = read_policy_context(
-            self._uow_factory, principal, trace_id, domains, self.config.max_limit
+            self._uow_factory,
+            principal,
+            trace_id,
+            domains,
+            self.config.max_limit,
+            target=PolicyCompiler.single_table_target(raw_sql) if len(domains) == 1 else None,
         )
         return _Query(raw_sql, ctx, PolicyCompiler.compile(raw_sql, ctx))
 

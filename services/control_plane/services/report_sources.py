@@ -27,7 +27,7 @@ from services.control_plane.services.errors import (
     ScopeValidationError,
 )
 from services.control_plane.services.transactions import Factory, atomic, identity
-from services.data_mcp.catalog import policy_context_in_transaction
+from services.data_mcp.catalog import fixed_table_context
 from services.data_mcp.executor import WarehouseQueryResult
 from services.data_mcp.policy_compiler import (
     PolicyCompiler,
@@ -76,7 +76,7 @@ def authorize(tx: ControlPlaneUnitOfWork, p: Principal, month: Month) -> Authori
         or metric.unit not in ("CNY", "元", "人民币")
     ):
         raise ScopeValidationError
-    ctx = policy_context_in_transaction(tx, p, uuid4().hex, (domain,))
+    ctx = fixed_table_context(tx, p, uuid4().hex, domain, table)
     query = (
         f"SELECT SUM(amount) AS gross_total, SUM(refund_amount) AS refund_total, "
         f"SUM(amount - refund_amount) AS net_total, COUNT(*) AS orders, "

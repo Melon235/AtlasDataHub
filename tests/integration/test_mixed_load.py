@@ -1,5 +1,7 @@
 """Release-day workload with shared sessions, fixed reports, and governed ad hoc queries."""
 
+import os
+
 import pytest
 
 from benchmarks.business_load import summarize
@@ -14,6 +16,7 @@ from tests.integration.test_postgres_redis_dagster_integration import env as env
 from tests.integration.test_postgres_redis_dagster_integration import isolated as isolated
 from tests.integration.test_postgres_redis_dagster_integration import pipeline as pipeline
 from tests.integration.test_postgres_redis_dagster_integration import resource as resource
+from tests.integration.test_reporting_scale import expand_catalog
 from tests.stage10.fixtures import scenario
 from tests.stage11.mixed import WAVES, run_bursts
 from tests.stage11.test_quota import ADMIN
@@ -27,6 +30,9 @@ def test_monthly_mixed_load(
     pytestconfig: pytest.Config,
 ) -> None:
     warehouse = publish_data(resource, pipeline, env)
+    size = int(os.getenv("ATLAS_TEST_REPORT_CATALOG", "1"))
+    if size > 1:
+        expand_catalog(control_uow, pipeline, 1, size)
     with scenario(control_uow, warehouse) as sales:
         report = sales.publish()
     s = QuotaService(control_uow)

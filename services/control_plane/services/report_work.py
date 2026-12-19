@@ -1,10 +1,18 @@
 """Only deterministic arithmetic over immutable, already governed facts runs in the worker."""
 
+from services.control_plane.repositories.errors import PersistenceError
 from services.control_plane.repositories.protocols import ControlPlaneUnitOfWork
 from services.control_plane.schemas.contracts import QualityStatus
-from services.control_plane.schemas.jobs import Job
-from services.control_plane.schemas.reports import Candidate, Edition, Report, Submission, Ticket
-from services.control_plane.services.jobs import JobRejected, enqueue
+from services.control_plane.schemas.jobs import Job, Outbox
+from services.control_plane.schemas.reports import (
+    Candidate,
+    DisputeFanout,
+    Edition,
+    Report,
+    Submission,
+    Ticket,
+)
+from services.control_plane.services.jobs import JobRejected, event_id
 from services.control_plane.services.transactions import identity
 
 
@@ -13,22 +21,73 @@ def subscriber_id(ticket: str, owner: str) -> str:
 
 
 def notify_subscribers(tx: ControlPlaneUnitOfWork, ticket: Ticket) -> None:
-    after = ""
-    while True:
-        page = tx.records.page(Submission, {"ticket_id": ticket.record_id}, after=after, limit=100)
-        for sub in page:
-            enqueue(
-                tx,
-                "REPORT_NOTICE",
-                ticket.tenant,
-                sub.owner,
-                ticket.domain_id,
-                ticket.record_id,
-                ticket.version,
+    """The terminal transition freezes the immutable submission set in the same UoW."""
+    if ticket.state not in ("RESOLVED", "STALE", "REJECTED") or ticket.merge_key:
+        raise PersistenceError("Ticket is still accepting submissions")
+    tx.records.add(
+        DisputeFanout(
+            record_id=ticket.record_id, ticket_version=ticket.version, ready_at=tx.records.now()
+        )
+    )
+
+
+NOTICE_PAGE = 64
+
+
+def dispatch_notices(tx: ControlPlaneUnitOfWork) -> bool:
+    """The cursor lock, two bulk inserts and checkpoint are one bounded transaction."""
+    page = tx.records.take_due(DisputeFanout)
+    if not page:
+        return False
+    ticket = tx.records.get(Ticket, page.record_id)
+    if (
+        ticket.version != page.ticket_version
+        or ticket.merge_key
+        or ticket.state not in ("RESOLVED", "STALE", "REJECTED")
+    ):
+        raise PersistenceError("Invalid terminal ticket")
+    rows = tx.records.page(
+        Submission, {"ticket_id": ticket.record_id}, after=page.cursor, limit=NOTICE_PAGE + 1
+    )
+    if not rows:
+        raise PersistenceError("Missing dispute recipients")
+    batch = rows[:NOTICE_PAGE]
+    now = tx.records.now()
+    jobs: list[Job] = []
+    for sub in batch:
+        if sub.record_id != subscriber_id(ticket.record_id, sub.owner):
+            raise PersistenceError("Invalid recipient binding")
+        jobs.append(
+            Job(
+                record_id=event_id(
+                    "REPORT_NOTICE",
+                    ticket.tenant,
+                    sub.owner,
+                    ticket.domain_id,
+                    ticket.record_id,
+                    ticket.version,
+                ),
+                tenant=ticket.tenant,
+                owner=sub.owner,
+                domain_id=ticket.domain_id,
+                kind="REPORT_NOTICE",
+                subject=ticket.record_id,
+                subject_version=ticket.version,
+                created_at=now,
+                ready_at=now,
             )
-        if len(page) < 100:
-            break
-        after = page[-1].record_id
+        )
+    tx.records.add_many([Outbox(record_id=job.record_id, ready_at=now) for job in jobs])
+    tx.records.add_many(jobs)
+    tx.records.save(
+        page.advance(
+            state="DONE" if len(rows) <= NOTICE_PAGE else "WAITING",
+            cursor=batch[-1].record_id,
+            queued=page.queued + len(jobs),
+            ready_at=now,
+        )
+    )
+    return True
 
 
 def stale(tx: ControlPlaneUnitOfWork, job: Job) -> None:

@@ -55,6 +55,7 @@ TABLES = {
     "report_subscriptions",
     "subscription_alarms",
     "report_fanouts",
+    "dispute_fanouts",
     "report_deliveries",
     "report_exports",
     "export_parts",

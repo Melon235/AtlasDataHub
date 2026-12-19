@@ -74,10 +74,16 @@ export-corpus:
 
 .PHONY: test-backend test-disposable benchmark-exports
 test-backend:
-	$(UV_RUN_OFFLINE) pytest -q tests/stage7 tests/stage8 tests/stage9 tests/stage10 tests/stage11 tests/stage12 tests/stage13
+	$(UV_RUN_OFFLINE) pytest -q tests/stage7 tests/stage8 tests/stage9 tests/stage10 tests/stage11 tests/stage12 tests/stage13 tests/stage14
 
 test-disposable:
 	$(UV_RUN_OFFLINE) python -m scripts.run_disposable_integration
+
+.PHONY: benchmark-reports
+benchmark-reports:
+	ATLAS_TEST_REPORT_CATALOG=100 ATLAS_TEST_REPORT_ORDERS=100003 \
+	ATLAS_TEST_REPORT_MEMBERS=1000 ATLAS_TEST_REPORT_FULL=1 \
+	PYTEST_ADDOPTS='-k "reporting_scale or monthly_mixed_load"' $(MAKE) test-disposable
 
 # Rotate the three variants. Every run creates new disposable databases.
 benchmark-exports:

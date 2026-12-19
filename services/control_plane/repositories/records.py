@@ -19,6 +19,7 @@ from services.control_plane.repositories.errors import (
 )
 from services.control_plane.repositories.postgres import SqlConnection, database_errors
 from services.control_plane.schemas.exports import ExportPart, Retention
+from services.control_plane.schemas.finance import Position
 from services.control_plane.schemas.jobs import Job, Outbox
 from services.control_plane.schemas.operations import VersionedRecord
 from services.control_plane.schemas.quota import Charge
@@ -48,9 +49,12 @@ class RecordRepository(Protocol):
     def shared(self, model: type[R], key: str) -> R: ...
     def add(self, item: VersionedRecord) -> None: ...
     def add_many(self, items: Sequence[VersionedRecord]) -> None: ...
+    def lookup(self, model: type[R], keys: Sequence[str]) -> dict[str, R]: ...
+    def save_many(self, items: Sequence[VersionedRecord]) -> None: ...
     def insert_new(self, item: VersionedRecord) -> bool: ...
     def part_for_byte(self, ref: str, offset: int) -> ExportPart: ...
     def purge_parts(self, ref: str) -> int: ...
+    def discard_orders(self, ref: str) -> list[Position]: ...
     def save(self, item: VersionedRecord) -> None: ...
 
 
@@ -71,6 +75,17 @@ def _check_batch(items: Sequence[VersionedRecord]) -> None:
         type(row) is not type(items[0]) or row.version != 1 for row in items
     ):
         raise PersistenceError("Invalid new record batch")
+
+
+def _check_keys(keys: Sequence[str]) -> None:
+    if not 1 <= len(keys) <= 200 or len(set(keys)) != len(keys):
+        raise PersistenceError("Invalid key batch")
+
+
+def _check_updates(items: Sequence[VersionedRecord]) -> None:
+    _check_keys([r.record_id for r in items])
+    if any(type(row) is not type(items[0]) or row.version < 2 for row in items):
+        raise PersistenceError("Invalid update batch")
 
 
 class _Records:
@@ -121,6 +136,23 @@ class MemoryRecords(_Records):
             ):
                 return row
         raise PersistenceError("Missing export bytes")
+
+    def discard_orders(self, ref: str) -> list[Position]:
+        rows = self._current()
+        batch = sorted(
+            (
+                item
+                for item in rows.values()
+                if isinstance(item, Position)
+                and item.book_id == ref
+                and item.version == 1
+                and item.has_sale
+            ),
+            key=lambda item: item.order_id,
+        )[:1000]
+        for row in batch:
+            del rows[(Position.table, row.record_id)]
+        return batch
 
     def purge_parts(self, ref: str) -> int:
         rows = self._current()
@@ -195,6 +227,15 @@ class MemoryRecords(_Records):
         rows[key] = type(item).model_validate(item)
         return True
 
+    def lookup(self, model: type[R], keys: Sequence[str]) -> dict[str, R]:
+        _check_keys(keys)
+        return {k: row for k in keys if (row := self.find(model, k)) is not None}
+
+    def save_many(self, items: Sequence[VersionedRecord]) -> None:
+        _check_updates(items)
+        for row in items:
+            self.save(row)
+
     def save(self, item: VersionedRecord) -> None:
         rows = self._current()
         key = (item.table, item.record_id)
@@ -258,6 +299,14 @@ class PostgresRecords(_Records):
         if offset >= part.byte_start + part.length:
             raise PersistenceError("Discontinuous export")
         return part
+
+    def discard_orders(self, ref: str) -> list[Position]:
+        query = sql.SQL(
+            "DELETE FROM finance_positions WHERE record_id IN ("
+            "SELECT record_id FROM finance_positions WHERE book_id=%s AND version=1 "
+            "AND has_sale ORDER BY order_id LIMIT 1000) RETURNING *"
+        ).format()
+        return [self._decode(Position, row) for row in self._rows(query, (ref,))]
 
     def purge_parts(self, ref: str) -> int:
         query = sql.SQL(
@@ -348,6 +397,31 @@ class PostgresRecords(_Records):
             items
         ):
             raise PersistenceError("Incomplete new record batch")
+
+    def lookup(self, model: type[R], keys: Sequence[str]) -> dict[str, R]:
+        _check_keys(keys)
+        query = sql.SQL("SELECT * FROM {} WHERE record_id = ANY(%s)").format(
+            sql.Identifier(model.table)
+        )
+        return {
+            row["record_id"]: self._decode(model, row) for row in self._rows(query, (list(keys),))
+        }
+
+    def save_many(self, items: Sequence[VersionedRecord]) -> None:
+        _check_updates(items)
+        model = type(items[0])
+        data = [model.model_validate(r).model_dump(mode="json") for r in items]
+        updates = sql.SQL(",").join(
+            sql.SQL("{}=src.{}").format(sql.Identifier(f), sql.Identifier(f))
+            for f in model.model_fields
+            if f != "record_id"
+        )
+        query = sql.SQL(
+            "UPDATE {} AS dst SET {} FROM jsonb_populate_recordset(NULL::{},%s) AS src "
+            "WHERE dst.record_id=src.record_id AND dst.version=src.version-1 RETURNING dst.record_id"
+        ).format(sql.Identifier(model.table), updates, sql.Identifier(model.table))
+        if len(self._rows(query, (Jsonb(data),))) != len(items):
+            raise ConcurrentWriteConflictError
 
     def save(self, item: VersionedRecord) -> None:
         fields = [f for f in type(item).model_fields if f != "record_id"]

@@ -9,6 +9,7 @@ from services.control_plane.repositories.protocols import ControlPlaneUnitOfWork
 from services.control_plane.schemas.contracts import Principal
 from services.control_plane.schemas.jobs import Effect, Job
 from services.control_plane.schemas.operations import VersionedRecord
+from services.control_plane.schemas.report_rules import RuleWindow
 from services.control_plane.schemas.reports import (
     Candidate,
     DisputeInput,
@@ -34,6 +35,7 @@ from services.control_plane.services.report_gateway import (
     fetch_evidence,
     load_facts,
 )
+from services.control_plane.services.report_rules import scheduled, verify_rule
 from services.control_plane.services.report_schedule import published
 from services.control_plane.services.report_sources import (
     Authorization,
@@ -104,22 +106,24 @@ class ReportService:
         values = month.model_dump(mode="json")
         report_id = identity(tenant(p), values)
 
-        def prepare(tx: Tx) -> Authorization | CommandResult:
+        def prepare(tx: Tx) -> tuple[Authorization, RuleWindow | None] | CommandResult:
             grant = authorize(tx, p, month)
             if has_receipt(tx, p, "report_publish", key):
                 return command(tx, p, "report_publish", key, values, (month.domain_id,), _never)
             if tx.records.find(Report, report_id):
                 raise EntityConflictError
-            return grant
+            return grant, scheduled(tx, p, month, grant)
 
-        initial = await asyncio.to_thread(self._write, prepare)
-        if isinstance(initial, CommandResult):
-            return initial
+        prepared = await asyncio.to_thread(self._write, prepare)
+        if isinstance(prepared, CommandResult):
+            return prepared
+        initial, rule = prepared
         totals, trace = await load_facts(self.clients, p, initial)
+        checked = await verify_rule(self.clients, p, initial, rule) if rule else None
 
         def write(tx: Tx) -> CommandResult:
             current = authorize(tx, p, month)
-            if current != initial:
+            if current != initial or scheduled(tx, p, month, current) != rule:
                 raise StaleReport
 
             def create(_: str) -> Report:
@@ -137,8 +141,10 @@ class ReportService:
                     sequence=1,
                     source=current.source,
                     totals=totals,
-                    basis="GROSS",
-                    amount_cents=totals.gross,
+                    basis="NET" if rule else "GROSS",
+                    rule_id=rule.record_id if rule else "",
+                    proof=checked.stamp if checked else None,
+                    amount_cents=totals.net if rule else totals.gross,
                     published_at=tx.records.now(),
                     published_by=account_key(p),
                     sql_trace=trace,
@@ -201,6 +207,7 @@ class ReportService:
                     published_by=account_key(p),
                     sql_trace=trace,
                     correction_id=base.correction_id,
+                    rule_id=base.rule_id,
                     proof=proof,
                 )
                 tx.records.add(edition)
@@ -392,10 +399,9 @@ class ReportService:
         review = isinstance(body, Review)
         role = REVIEWER if review else PUBLISHER
         action = "dispute_decide" if review else "dispute_release"
-        needed = not isinstance(body, Review) or body.verdict == "APPROVE"
         payload = (ref, body.model_dump())
 
-        def prepare(tx: Tx) -> CommandResult | Authorization:
+        def prepare(tx: Tx) -> CommandResult | tuple[Authorization, bool]:
             row = tx.records.get(Ticket, ref)
             _actor(tx, p, row, role)
             report, base, live = report_scope(tx, p, row.report_id, row.edition_id)
@@ -403,13 +409,23 @@ class ReportService:
                 return command(tx, p, action, key, payload, (row.domain_id,), _never)
             require_current(report, base, live)
             _expect(row, body, "REVIEW" if review else "READY")
+            needed = not isinstance(body, Review) or body.verdict == "APPROVE"
+            if (
+                isinstance(body, Review)
+                and body.verdict == "APPROVE"
+                and row.recommendation == "KEEP_GROSS"
+            ):
+                if base.basis != "GROSS" or body.evidence_digest is not None:
+                    raise ScopeValidationError
+                needed = False
             if needed and row.recommendation != "DEDUCT_REFUND":
                 raise ScopeValidationError
-            return live
+            return live, needed
 
-        initial = await asyncio.to_thread(self._write, prepare)
-        if isinstance(initial, CommandResult):
-            return initial
+        prepared = await asyncio.to_thread(self._write, prepare)
+        if isinstance(prepared, CommandResult):
+            return prepared
+        initial, needed = prepared
         evidence = await fetch_evidence(self.clients, p, initial.metric) if needed else None
 
         def write(tx: Tx) -> CommandResult:
@@ -424,9 +440,9 @@ class ReportService:
                 fence_scope(tx, report, live)
                 if isinstance(body, Review):
                     _expect(row, body, "REVIEW")
-                    if body.verdict == "REJECT":
+                    if body.verdict == "REJECT" or row.recommendation == "KEEP_GROSS":
                         updated = row.advance(
-                            state="REJECTED",
+                            state="REJECTED" if body.verdict == "REJECT" else "CONFIRMED",
                             merge_key="",
                             reviewer=actor,
                             decision_reason=body.reason,
@@ -460,7 +476,7 @@ class ReportService:
                         raise StaleReport
                     updated = _activate(tx, report, base, row, actor)
                 tx.records.save(updated)
-                if updated.state in ("RESOLVED", "REJECTED"):
+                if updated.state in ("RESOLVED", "REJECTED", "CONFIRMED"):
                     notify_subscribers(tx, updated)
                 fence_scope(tx, report, live)
                 return updated

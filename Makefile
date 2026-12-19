@@ -74,10 +74,14 @@ export-corpus:
 
 .PHONY: test-backend test-disposable benchmark-exports
 test-backend:
-	$(UV_RUN_OFFLINE) pytest -q tests/stage7 tests/stage8 tests/stage9 tests/stage10 tests/stage11 tests/stage12 tests/stage13 tests/stage14
+	$(UV_RUN_OFFLINE) pytest -q tests/stage7 tests/stage8 tests/stage9 tests/stage10 tests/stage11 tests/stage12 tests/stage13 tests/stage14 tests/stage15
 
 test-disposable:
 	$(UV_RUN_OFFLINE) python -m scripts.run_disposable_integration
+
+.PHONY: benchmark-finance
+benchmark-finance:
+	ATLAS_TEST_FINANCE_ROWS=1000000 PYTEST_ADDOPTS='-k settlement_close_race' $(MAKE) test-disposable
 
 .PHONY: benchmark-reports
 benchmark-reports:

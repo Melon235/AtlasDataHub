@@ -22,7 +22,7 @@ def subscriber_id(ticket: str, owner: str) -> str:
 
 def notify_subscribers(tx: ControlPlaneUnitOfWork, ticket: Ticket) -> None:
     """The terminal transition freezes the immutable submission set in the same UoW."""
-    if ticket.state not in ("RESOLVED", "STALE", "REJECTED") or ticket.merge_key:
+    if ticket.state not in ("RESOLVED", "STALE", "REJECTED", "CONFIRMED") or ticket.merge_key:
         raise PersistenceError("Ticket is still accepting submissions")
     tx.records.add(
         DisputeFanout(
@@ -43,7 +43,7 @@ def dispatch_notices(tx: ControlPlaneUnitOfWork) -> bool:
     if (
         ticket.version != page.ticket_version
         or ticket.merge_key
-        or ticket.state not in ("RESOLVED", "STALE", "REJECTED")
+        or ticket.state not in ("RESOLVED", "STALE", "REJECTED", "CONFIRMED")
     ):
         raise PersistenceError("Invalid terminal ticket")
     rows = tx.records.page(

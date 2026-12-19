@@ -22,6 +22,7 @@ from services.assistant.metering import BillingSession
 from services.assistant.service import AssistantOrchestrationService, AssistantUnconfiguredError
 from services.control_plane.api.business import access_router
 from services.control_plane.api.exports import export_router
+from services.control_plane.api.finance import finance_router
 from services.control_plane.api.jobs import jobs_router
 from services.control_plane.api.quota import quota_router
 from services.control_plane.api.reports import report_router
@@ -56,6 +57,7 @@ from services.control_plane.services.capacity import CapacityExceeded
 from services.control_plane.services.export_download import ExportGone
 from services.control_plane.services.export_files import ExportCipher
 from services.control_plane.services.exports import ExportCapacityExceeded
+from services.control_plane.services.finance import FinanceService
 from services.control_plane.services.governance_service import (
     AuthorizationDeniedError,
     ControlPlaneGovernanceService,
@@ -70,6 +72,7 @@ from services.control_plane.services.knowledge_sync_service import (
 )
 from services.control_plane.services.lineage_service import LineageCycleError, LineageGraphService
 from services.control_plane.services.quota import QuotaDenied, QuotaService
+from services.control_plane.services.report_rules import RuleService
 from services.control_plane.services.reports import ReportService
 from services.control_plane.services.shadow_swap_service import (
     QualityGateFailedError,
@@ -351,8 +354,14 @@ def create_control_plane_app(
         return clients
 
     if shared_sessions:
+        reports = report_service or ReportService(factory, get_clients)
+        application.include_router(report_router(require_principal, reports))
         application.include_router(
-            report_router(require_principal, report_service or ReportService(factory, get_clients))
+            finance_router(
+                require_principal,
+                FinanceService(factory, lambda: ExportCipher.from_env(auth_config)),
+                RuleService(factory, reports.clients),
+            )
         )
 
     def get_assistant() -> AssistantOrchestrationService:

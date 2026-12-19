@@ -87,13 +87,16 @@ class Edition(VersionedRecord):
     published_by: BusinessID
     sql_trace: NonBlankStr
     correction_id: str = ""
+    rule_id: str = Field(default="", pattern="^([0-9a-f]{64})?$")
     proof: EvidenceStamp | None = None
 
     @model_validator(mode="after")
     def coherent(self) -> Self:
-        if self.amount_cents != (
-            self.totals.gross if self.basis == "GROSS" else self.totals.net
-        ) or (self.basis == "NET") != (self.proof is not None and bool(self.correction_id)):
+        if (
+            self.amount_cents != (self.totals.gross if self.basis == "GROSS" else self.totals.net)
+            or (self.basis == "NET") != (self.proof is not None)
+            or int(bool(self.rule_id)) + int(bool(self.correction_id)) != int(self.basis == "NET")
+        ):
             raise ValueError("Unverified report amount")
         return self
 
@@ -138,7 +141,7 @@ class Ticket(VersionedRecord):
     merge_key: str
     reason_code: Literal["REFUND_NOT_DEDUCTED", "OTHER"]
     state: Literal[
-        "OPEN", "WORKING", "REVIEW", "REJECTED", "QUEUED", "READY", "RESOLVED", "STALE"
+        "OPEN", "WORKING", "REVIEW", "REJECTED", "CONFIRMED", "QUEUED", "READY", "RESOLVED", "STALE"
     ] = "OPEN"
     handler: str = ""
     reviewer: str = ""

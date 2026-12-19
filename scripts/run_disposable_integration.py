@@ -45,7 +45,8 @@ def main() -> int:
         "EXPORT_TEST_PASSWORD": secrets.token_hex(32),
     }
     # Optional high-volume run needs space for the raw batch, shadow, WAL and verification.
-    large = int(env.get("ATLAS_TEST_EXPORT_ROWS", "100003")) > 125_000
+    finance = int(env.get("ATLAS_TEST_FINANCE_ROWS", "1003"))
+    large = int(env.get("ATLAS_TEST_EXPORT_ROWS", "100003")) > 125_000 or finance > 25000
     flags = [
         "-e",
         "POSTGRES_PASSWORD",
@@ -55,9 +56,14 @@ def main() -> int:
         "POSTGRES_USER",
         "-e",
         "EXPORT_TEST_PASSWORD",
-        "--tmpfs",
-        "/var/lib/postgresql/data:rw,size=" + ("2048m" if large else "512m"),
     ]
+    if finance > 250_003:
+        # Let Docker remove a disk-backed anonymous volume with --rm. A million
+        # orders plus two million journal rows should not consume host RAM as tmpfs.
+        flags.extend(["--volume", "/var/lib/postgresql/data"])
+    else:
+        size = "3072m" if finance > 125000 else "2048m" if large else "512m"
+        flags.extend(["--tmpfs", "/var/lib/postgresql/data:rw,size=" + size])
     with (
         container("postgres:17.8-alpine", 5432, flags, env) as (pg, port),
         container("redis:8.2.10-alpine", 6379, [], env) as (_, redis_port),
@@ -110,7 +116,7 @@ def main() -> int:
         return subprocess.run(
             [sys.executable, "-m", "pytest", "-m", "integration", "-v", "tests/integration"],
             env=env,
-            timeout=600,
+            timeout=3600 if finance > 250_003 else 1800 if large else 600,
         ).returncode
 
 

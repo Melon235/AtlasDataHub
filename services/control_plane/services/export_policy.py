@@ -41,6 +41,19 @@ class ExportScope:
 def authorize_details(
     tx: Tx, p: Principal, ref: str, edition_id: str, *, cursor: int = 0, limit: int = PAGE_SIZE
 ) -> ExportScope:
+    scope = _authorize_projection(tx, p, ref, edition_id, cursor, limit)
+    require_current(scope.report, scope.edition, scope.grant)
+    return scope
+
+
+def authorize_ledger(tx: Tx, p: Principal, ref: str, edition_id: str) -> ExportScope:
+    """Authorize stored financial facts against today's ACL and the original edition scope."""
+    return _authorize_projection(tx, p, ref, edition_id, 0, 1)
+
+
+def _authorize_projection(
+    tx: Tx, p: Principal, ref: str, edition_id: str, cursor: int, limit: int
+) -> ExportScope:
     if "report-exporter" not in p.roles:
         raise AuthorizationDeniedError
     if (
@@ -53,7 +66,6 @@ def authorize_details(
     # A concurrent publication cannot overtake this validation and commit.
     tx.records.shared(Report, ref)
     report, edition, grant = report_scope(tx, p, ref, edition_id)
-    require_current(report, edition, grant)
     if edition.totals.orders > MAX_ROWS:
         raise ScopeValidationError
     month = report.month

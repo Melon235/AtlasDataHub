@@ -27,10 +27,24 @@ from services.control_plane.schemas.finance import (
 from services.control_plane.schemas.operations import VersionedRecord
 from services.control_plane.schemas.reports import Report
 from services.control_plane.schemas.workflow import CommandResult
-from services.control_plane.services.commands import command, tenant
+from services.control_plane.services.commands import command
 from services.control_plane.services.errors import AuthorizationDeniedError
 from services.control_plane.services.export_files import ExportCipher
-from services.control_plane.services.export_policy import ExportScope, authorize_ledger
+from services.control_plane.services.export_policy import ExportScope
+from services.control_plane.services.finance_access import (
+    CONTROLLER,
+    MAKER,
+    READERS,
+    allow_synchronous,
+    configured_sources,
+    verify_delivery,
+)
+from services.control_plane.services.finance_access import (
+    access as _access,
+)
+from services.control_plane.services.finance_access import (
+    role as _role,
+)
 from services.control_plane.services.finance_ledger import (
     eligible_export,
     independent,
@@ -49,26 +63,7 @@ from services.control_plane.services.report_sources import guarded
 from services.control_plane.services.transactions import Factory, account_key, audit, identity
 
 T = TypeVar("T")
-MAKER = "finance-analyst"
-CONTROLLER = "finance-controller"
-READERS = {MAKER, CONTROLLER}
 Mutation = Callable[[Tx, Book, ExportScope, str, str], VersionedRecord]
-
-
-def _role(p: Principal, roles: set[str]) -> None:
-    tenant(p)
-    if not roles.intersection(p.roles):
-        raise AuthorizationDeniedError
-
-
-def _access(tx: Tx, p: Principal, ref: str) -> tuple[Book, ExportScope]:
-    book = tx.records.get(Book, ref)
-    if tenant(p) != book.tenant or book.domain_id not in p.authorized_domains:
-        raise AuthorizationDeniedError
-    scope = authorize_ledger(tx, p, ref, book.edition_id)
-    if scope.report.month != book.month:
-        raise AuthorizationDeniedError
-    return book, scope
 
 
 def _view(tx: Tx, book: Book) -> BookView:
@@ -88,6 +83,7 @@ class FinanceService:
         self.factory = factory
         self.cipher = cipher
         self.admission = ReportAdmission(factory)
+        self.required_sources = configured_sources()
 
     def start(self, p: Principal, key: str, body: StartBook) -> CommandResult:
         _role(p, {MAKER})
@@ -99,6 +95,7 @@ class FinanceService:
             def create(_: str) -> Book:
                 row = Book(
                     record_id=report.record_id,
+                    required_sources=self.required_sources,
                     tenant=report.tenant,
                     domain_id=report.domain_id,
                     edition_id=file.edition_id,
@@ -213,7 +210,16 @@ class FinanceService:
                 p,
                 action,
                 key,
-                (ref, subject, body.model_dump(mode="json")),
+                (
+                    ref,
+                    subject,
+                    body.model_dump(
+                        mode="json",
+                        exclude={"expected_deliveries"}
+                        if isinstance(body, ClosePeriod) and not body.expected_deliveries
+                        else set(),
+                    ),
+                ),
                 (book.domain_id,),
                 lambda uid: change(tx, book, scope, uid, account_key(p)),
             )
@@ -237,6 +243,7 @@ class FinanceService:
             if (
                 book.version != body.expected_version
                 or book.events
+                or book.deliveries
                 or book.revision
                 or book.state not in ("LOADING", "OPEN", "RESETTING")
             ):
@@ -272,6 +279,7 @@ class FinanceService:
 
     def ingest(self, p: Principal, ref: str, key: str, body: SettlementBatch) -> CommandResult:
         def change(tx: Tx, book: Book, _: ExportScope, uid: str, actor: str) -> Book:
+            allow_synchronous(tx, book, body)
             return post(tx, p, book, body)
 
         return self._change(
@@ -360,6 +368,7 @@ class FinanceService:
         def change(tx: Tx, book: Book, scope: ExportScope, uid: str, actor: str) -> Closing:
             independent(tx, book, actor)
             _check(book, body.expected_version, "OPEN")
+            verify_delivery(tx, book, body)
             live = _view(tx, book)
             if (
                 book.unresolved

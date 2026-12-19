@@ -49,10 +49,20 @@ class SettlementBatch(FrozenContractModel):
     entries: tuple[Payment, ...] = Field(min_length=1, max_length=200)
 
 
+class DeliveryHead(FrozenContractModel):
+    source: Source
+    delivery_id: BusinessID
+    revision: int = Field(ge=1)
+    digest: BusinessID
+
+
 class Book(VersionedRecord):
     # One governed report per tenant, region, period and metric.
     table = "finance_books"
-    json_fields = ("month",)
+    json_fields = ("month", "required_sources", "deliveries")
+    # Empty sources identify pre-migration books and historical snapshots only.
+    required_sources: tuple[Source, ...] = Field(default=(), max_length=2)
+    deliveries: tuple[DeliveryHead, ...] = Field(default=(), max_length=2)
     tenant: BusinessID
     domain_id: DomainSlug
     month: Month
@@ -81,6 +91,14 @@ class Book(VersionedRecord):
 
     @model_validator(mode="after")
     def valid_balance(self) -> Self:
+        sources = {h.source for h in self.deliveries}
+        if (
+            len(sources) != len(self.deliveries)
+            or len(set(self.required_sources)) != len(self.required_sources)
+            or not sources.issubset(self.required_sources)
+            or (self.state == "CLOSED" and sources != set(self.required_sources))
+        ):
+            raise ValueError("Invalid delivery sources")
         if self.domain_id != self.month.domain_id or self.gross < self.refunds:
             raise ValueError("Invalid book scope or sales totals")
         if self.state == "CLOSED" and (
@@ -215,6 +233,7 @@ class BookView(FrozenContractModel):
 
 
 class ClosePeriod(VersionCheck):
+    expected_deliveries: tuple[BusinessID, ...] = Field(default=(), max_length=2)
     expected_edition: BusinessID
     current_edition: BusinessID
     expected_events: int = Field(ge=1, strict=True)

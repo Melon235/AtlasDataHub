@@ -23,6 +23,7 @@ from services.control_plane.repositories.queue_health import (
     QueueSample,
     memory_health,
 )
+from services.control_plane.schemas.deliveries import MAX_PARTS, Delivery, DeliveryPart, PartStamp
 from services.control_plane.schemas.exports import ExportPart, Retention
 from services.control_plane.schemas.finance import Position
 from services.control_plane.schemas.jobs import KINDS, Job, Outbox, WorkerLane, assigned_lane
@@ -58,6 +59,7 @@ class RecordRepository(Protocol):
     def lookup(self, model: type[R], keys: Sequence[str]) -> dict[str, R]: ...
     def save_many(self, items: Sequence[VersionedRecord]) -> None: ...
     def insert_new(self, item: VersionedRecord) -> bool: ...
+    def part_index(self, delivery: str, first: int, through: int) -> list[PartStamp]: ...
     def part_for_byte(self, ref: str, offset: int) -> ExportPart: ...
     def purge_parts(self, ref: str) -> int: ...
     def discard_orders(self, ref: str) -> list[Position]: ...
@@ -81,6 +83,11 @@ def _check_batch(items: Sequence[VersionedRecord]) -> None:
         type(row) is not type(items[0]) or row.version != 1 for row in items
     ):
         raise PersistenceError("Invalid new record batch")
+
+
+def _check_range(first: int, through: int) -> None:
+    if not 1 <= first <= through <= MAX_PARTS:
+        raise PersistenceError("Out of range delivery page")
 
 
 def _check_keys(keys: Sequence[str]) -> None:
@@ -132,6 +139,19 @@ class MemoryRecords(_Records):
     def queue_health(self) -> list[QueueSample]:
         return memory_health(self._current().values(), self.now())
 
+    def part_index(self, delivery: str, first: int, through: int) -> list[PartStamp]:
+        _check_range(first, through)
+        return sorted(
+            (
+                part.stamp()
+                for part in self._current().values()
+                if isinstance(part, DeliveryPart)
+                and part.delivery_id == delivery
+                and first <= part.ordinal <= through
+            ),
+            key=lambda p: p.ordinal,
+        )
+
     def now(self) -> datetime:
         self._current()
         return datetime.now(UTC)
@@ -181,12 +201,16 @@ class MemoryRecords(_Records):
             if isinstance(item, Outbox) and lane != "all" and item.lane != lane:
                 continue
             if (
-                not isinstance(item, (Job, Outbox, Charge, Alarm, Fanout, DisputeFanout, Retention))
+                not isinstance(
+                    item, (Job, Outbox, Charge, Alarm, Fanout, DisputeFanout, Retention, Delivery)
+                )
                 or item.table != model.table
             ):
                 continue
             if item.ready_at <= now and item.state in (
-                ("HELD",)
+                ("READY",)
+                if isinstance(item, Delivery)
+                else ("HELD",)
                 if isinstance(item, Retention)
                 else ("PENDING",)
                 if isinstance(item, Outbox)
@@ -301,6 +325,20 @@ class PostgresRecords(_Records):
         except ValidationError:
             raise PersistenceError("Unknown job category in operational snapshot") from None
 
+    def part_index(self, delivery: str, first: int, through: int) -> list[PartStamp]:
+        _check_range(first, through)
+        rows = self._rows(
+            sql.SQL(
+                "SELECT ordinal,digest,totals FROM finance_delivery_parts "
+                "WHERE delivery_id=%s AND ordinal BETWEEN %s AND %s ORDER BY ordinal"
+            ).format(),
+            (delivery, first, through),
+        )
+        try:
+            return [PartStamp.model_validate(row) for row in rows]
+        except ValidationError:
+            raise PersistenceError("Invalid part metadata") from None
+
     def now(self) -> datetime:
         result = self._rows(sql.SQL("SELECT clock_timestamp() AS db_time").format(), ())[0][
             "db_time"
@@ -346,6 +384,8 @@ class PostgresRecords(_Records):
             state = sql.SQL("state IN ('WAITING','RESERVED','SENT')")
         elif model.table in (Alarm.table, Fanout.table, DisputeFanout.table):
             state = sql.SQL("state='WAITING'")
+        elif model.table == Delivery.table:
+            state = sql.SQL("state='READY'")
         elif model.table == Retention.table:
             state = sql.SQL("state='HELD'")
         elif model.table == Job.table:

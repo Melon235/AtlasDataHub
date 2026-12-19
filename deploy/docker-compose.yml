@@ -4,7 +4,7 @@ name: atlas-datahub
 #   - core:         postgres (17.8), redis (8.2.10), control-plane, data-mcp
 #   - rag:          postgres, redis, etcd (v3.5.25), minio, milvus (v2.6.20), atlasrag-mcp
 #   - orchestrator: postgres, redis, dagster-webserver, dagster-daemon
-#   - worker:       postgres, critical worker and notification worker
+#   - worker:       postgres, critical, notification and settlement workers
 #   - full:         all services above with bounded single-host memory limits
 #   - exports:      opt-in CSV export worker plus core services
 
@@ -76,6 +76,7 @@ services:
       ATLAS_CONTROL_DB_SLOTS: "${ATLAS_CONTROL_DB_SLOTS:-10}"
       ATLAS_JWT_SECRET: "${ATLAS_JWT_SECRET:?ATLAS_JWT_SECRET is required}"
       ATLAS_JWT_ISSUER: "${ATLAS_JWT_ISSUER:-atlas-control-plane}"
+      ATLAS_SETTLEMENT_SOURCES: "${ATLAS_SETTLEMENT_SOURCES-ERP}"
       ATLAS_SHARED_SESSIONS: "${ATLAS_SHARED_SESSIONS:-0}"
       ATLAS_HTTP_INFLIGHT: "${ATLAS_HTTP_INFLIGHT:-16}"
       ATLAS_QUERY_INFLIGHT: "${ATLAS_QUERY_INFLIGHT:-8}"
@@ -116,6 +117,23 @@ services:
     environment:
       CONTROL_PLANE_POSTGRES_DSN: "postgresql://${POSTGRES_USER:-atlas_admin}:${POSTGRES_PASSWORD}@postgres:5432/control_plane"
       ATLAS_CONTROL_DB_SLOTS: "3"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - atlas_internal
+
+  settlement-worker:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.api
+    profiles: ["worker", "full"]
+    restart: unless-stopped
+    mem_limit: 384m
+    command: ["python", "-m", "services.control_plane.delivery_worker"]
+    environment:
+      CONTROL_PLANE_POSTGRES_DSN: "postgresql://${POSTGRES_USER:-atlas_admin}:${POSTGRES_PASSWORD}@postgres:5432/control_plane"
+      ATLAS_CONTROL_DB_SLOTS: "1"
     depends_on:
       postgres:
         condition: service_healthy

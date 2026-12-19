@@ -144,8 +144,8 @@ class InMemoryStagingMaterializer:
 
 def _monthly_buckets() -> Iterator[sql.Composed]:
     # Hashing only partitions work. Null keys must reach the constraint too.
-    for bucket in range(4):
-        yield sql.SQL("(coalesce(pg_catalog.hashint8(order_id),0) & 3)={}").format(
+    for bucket in range(8):
+        yield sql.SQL("(coalesce(pg_catalog.hashint8(order_id),0) & 7)={}").format(
             sql.Literal(bucket)
         )
 
@@ -157,6 +157,7 @@ def _monthly_mismatch(
     expr: sql.Composable,
     revealed: sql.Composable,
     copied: sql.Composable,
+    possible_copy: sql.Composable,
 ) -> bool:
     # The candidate is already exclusively locked. Freeze the source for all
     # evidence statements in this transaction, including the final row counts.
@@ -172,6 +173,9 @@ def _monthly_mismatch(
     # Hashing only partitions work. Every row (even a bad null key) belongs to
     # exactly one bucket. EXCEPT ALL compares the entire row with multiplicity.
     # A multiset subset of equal cardinality is equal in both directions.
+    # Only skip the substring join when even the shortest non-empty secret
+    # cannot fit in the longest public scalar, across the entire publication.
+    overlap = hit(sql.SQL("SELECT {}").format(possible_copy))
     for partition in _monthly_buckets():
         if hit(
             sql.SQL(
@@ -180,10 +184,20 @@ def _monthly_mismatch(
             ).format(expr, raw, stage, partition)
         ):
             return True
-    # Cross-row plaintext checks must include the whole publication.
-    return hit(sql.SQL("SELECT EXISTS(SELECT FROM ONLY {} WHERE {})").format(raw, revealed)) or hit(
-        sql.SQL("WITH actual AS (SELECT * FROM ONLY {}) SELECT {}").format(stage, copied)
-    )
+        if hit(
+            sql.SQL("SELECT EXISTS(SELECT FROM ONLY {} WHERE {} AND ({}))").format(
+                raw, partition, revealed
+            )
+        ):
+            return True
+        # Partition only the shown side. Every bucket sees all raw secrets.
+        if overlap and hit(
+            sql.SQL("WITH actual AS (SELECT * FROM ONLY {} WHERE {}) SELECT {}").format(
+                stage, partition, copied
+            )
+        ):
+            return True
+    return False
 
 
 class PostgresPgcryptoStagingMaterializer:
@@ -407,7 +421,16 @@ class PostgresPgcryptoStagingMaterializer:
         # Match indexed-by-value substrings across the whole batch, without joining every
         # public row to every confidential source row.
         copied: sql.Composable = sql.SQL("false")
+        possible_copy: sql.Composable = sql.SQL("false")
         if shown_columns and hidden_columns:
+            longest = sql.SQL(",").join(sql.SQL("length{}").format(v) for v in shown_columns)
+            shortest = sql.SQL(",").join(
+                sql.SQL("NULLIF(length{},0)").format(v) for v in hidden_columns
+            )
+            possible_copy = sql.SQL(
+                "COALESCE((SELECT max(greatest({})) FROM ONLY {}) >= "
+                "(SELECT min(least({})) FROM ONLY {}),false)"
+            ).format(longest, stage, shortest, raw)
             copied = sql.SQL("""EXISTS (
                 WITH shown AS MATERIALIZED (SELECT DISTINCT v FROM actual
                     CROSS JOIN LATERAL (VALUES {}) AS cells(v) WHERE v IS NOT NULL),
@@ -432,7 +455,7 @@ class PostgresPgcryptoStagingMaterializer:
             _private_stage_comment(c, oid)
             self._load_key(c)
             if p.monthly_orders:
-                mismatch = _monthly_mismatch(c, raw, stage, expr, revealed, copied)
+                mismatch = _monthly_mismatch(c, raw, stage, expr, revealed, copied, possible_copy)
                 sources = sql.SQL("WITH actual AS (SELECT * FROM ONLY {})").format(stage)
                 evidence = sql.SQL("count(*)<>(SELECT count(*) FROM ONLY {}) OR {}").format(
                     raw, sql.Literal(mismatch)

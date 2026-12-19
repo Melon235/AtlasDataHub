@@ -14,6 +14,9 @@
 | 同域资产和异议人数增长时如何控制成本 | [Stage 14　月报读取与分批关单](stages/stage-14-report.md) | [复核](stages/stage-14-security-audit.md) |
 | 为什么两边金额相等仍不能关账 | [Stage 15　订单对账、跨期关账与口径审批](stages/stage-15-report.md) | [复核](stages/stage-15-security-audit.md) |
 | 大批通知和临时问数同时到达，如何保护月报服务 | [Stage 16　任务隔离、容量与可观测性](stages/stage-16-report.md) | [复核](stages/stage-16-security-audit.md) |
+| 上游少送一批净额为零的流水能否发现 | [Stage 17　来源清单、补传与关账](stages/stage-17-report.md) | [复核](stages/stage-17-security-audit.md) |
+
+[结算接入指南](guides/settlement-intake.md) 说明如何独立生成清单、传批、查回执、换版和关账。[季度实验](benchmarks/settlement-quarter.md) 分开计量接收和最终入账。
 
 [容量实验](benchmarks/control-capacity.md) 提供进程数和请求速率对照、长时间混合请求和进程中断结果。[值班指南](guides/operations.md) 说明迁移、分组部署、指标和告警处理。
 

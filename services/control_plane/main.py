@@ -23,6 +23,7 @@ from services.assistant.service import AssistantOrchestrationService, AssistantU
 from services.control_plane import observability
 from services.control_plane.api.admission import Admission, limits
 from services.control_plane.api.business import access_router
+from services.control_plane.api.deliveries import delivery_router
 from services.control_plane.api.exports import export_router
 from services.control_plane.api.finance import finance_router
 from services.control_plane.api.jobs import jobs_router
@@ -217,6 +218,7 @@ def create_control_plane_app(
         application.include_router(sessions.router())
         require_principal = sessions.require
         application.include_router(access_router(require_principal, factory))
+        application.include_router(delivery_router(require_principal, factory))
         application.include_router(jobs_router(require_principal, factory))
         application.include_router(subscription_router(require_principal, factory))
         application.include_router(

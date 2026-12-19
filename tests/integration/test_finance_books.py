@@ -47,7 +47,7 @@ from tests.stage15.support import (
     remittances,
 )
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("legacy_books")]
 
 
 def test_settlement_close_race(

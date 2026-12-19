@@ -89,12 +89,13 @@ def open_book(case: Exports, report: str | None = None) -> FinanceService:
     return svc
 
 
-def confirm(view: BookView) -> ClosePeriod:
+def confirm(view: BookView, *, expected_events: int | None = None) -> ClosePeriod:
     return ClosePeriod(
         expected_version=view.book.version,
         expected_edition=view.book.edition_id,
+        expected_deliveries=tuple(h.delivery_id for h in view.book.deliveries),
         current_edition=view.current_edition,
-        expected_events=view.book.events,
+        expected_events=view.book.events if expected_events is None else expected_events,
         expected_carry_events=view.carry_events,
         expected_cents=view.expected_close_cents,
         reason="逐项复核账面与到账净额",

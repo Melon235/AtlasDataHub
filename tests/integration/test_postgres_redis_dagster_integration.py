@@ -60,6 +60,9 @@ TABLES = {
     "report_rule_slots",
     "report_rule_windows",
     "finance_books",
+    "finance_deliveries",
+    "finance_delivery_parts",
+    "finance_posted_parts",
     "finance_operators",
     "finance_positions",
     "finance_adjustments",
@@ -291,6 +294,20 @@ def test_monthly_materialization_is_atomic_across_masking_batches(
             # The previous private generation must still match its stored OID and source.
             with adapter.inspect(sales) as restored:
                 assert restored.report.row_count == 1005 and restored.report.masking_verified
+        # A short secret on one row is embedded in another row's public scalar.
+        # Per-bucket comparison of both sides would miss this copy.
+        w.execute(
+            sql.SQL("UPDATE {} SET customer_phone_hash='scope-secret' WHERE order_id=2").format(raw)
+        )
+        w.execute(
+            sql.SQL(
+                "UPDATE {} SET region='prefix-scope-secret-suffix' WHERE order_id=("
+                "SELECT min(order_id) FROM {} WHERE (hashint8(order_id)&7)<>(hashint8(2)&7))"
+            ).format(raw, raw)
+        )
+        adapter.materialize(sales)
+        with adapter.inspect(sales) as leak:
+            assert not leak.report.masking_verified
 
 
 @pytest.mark.integration

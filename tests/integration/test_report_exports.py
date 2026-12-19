@@ -145,6 +145,7 @@ def publish_orders(
     count: int,
     *,
     history: int = 0,
+    quarter: bool = False,
 ) -> PostgresWarehouseReadOnlyExecutor:
     p = monthly_sales(pipeline)
     raw = ident(p.raw)
@@ -156,9 +157,8 @@ def publish_orders(
         )
         connection.execute(sql.SQL("UPDATE {} SET region='west',order_id=1").format(raw))
         connection.execute(
-            sql.SQL("INSERT INTO {} VALUES ('out-of-period','east',90,1,now(),'2026-08',2)").format(
-                raw
-            )
+            sql.SQL("INSERT INTO {} VALUES ('out-of-period','east',90,1,now(),%s,2)").format(raw),
+            ("2026-06" if quarter else "2026-08",),
         )
         connection.execute(
             sql.SQL(
@@ -166,6 +166,17 @@ def publish_orders(
             ).format(raw),
             (count,),
         )
+        if quarter:
+            if not 1 <= count <= 1_000_000 or history:
+                raise ValueError("Quarter requires three equal, bounded periods")
+            for month in (7, 8):
+                connection.execute(
+                    sql.SQL(
+                        "INSERT INTO {} SELECT 'private-contact-' || (%s+i), 'east', 12, 2, "
+                        "now(), %s, (%s+i)*3 FROM generate_series(1,%s) i"
+                    ).format(raw),
+                    ((9 - month) * count, f"2026-0{month}", (9 - month) * count, count),
+                )
         if history:
             if not 1 <= history <= 3000000:
                 raise ValueError("Invalid historical order volume")

@@ -186,10 +186,14 @@ def _carry(tx: Tx, book: Book, destination: str, period: str, amount: int, count
     return book.advance(late_refunds=book.late_refunds + amount)
 
 
-def post(tx: Tx, p: Principal, book: Book, batch: SettlementBatch) -> Book:
+def post(
+    tx: Tx, p: Principal, book: Book, batch: SettlementBatch, *, require_new: bool = False
+) -> Book:
     if book.state not in ("OPEN", "CLOSED"):
         raise EntityConflictError
     entries = _new_entries(tx, book, batch)
+    if require_new and len(entries) != len(batch.entries):
+        raise IdempotencyConflictError
     if not entries:
         return book
     late = book.state == "CLOSED"

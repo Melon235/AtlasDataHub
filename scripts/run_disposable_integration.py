@@ -45,6 +45,7 @@ def main() -> int:
         "EXPORT_TEST_PASSWORD": secrets.token_hex(32),
     }
     # Optional high-volume run needs space for the raw batch, shadow, WAL and verification.
+    quarter = int(env.get("ATLAS_TEST_PERIOD_ORDERS", "1003")) * 3
     finance = int(env.get("ATLAS_TEST_FINANCE_ROWS", "1003"))
     capacity = int(env.get("ATLAS_TEST_CAPACITY_ORDERS", "1003"))
     soak = int(env.get("ATLAS_TEST_CAPACITY_SECONDS", "3"))
@@ -66,7 +67,7 @@ def main() -> int:
         "-e",
         "EXPORT_TEST_PASSWORD",
     ]
-    if finance > 250_003 or capacity > 125_000 or soak > 120 or notices > 1000:
+    if quarter > 25000 or finance > 250_003 or capacity > 125_000 or soak > 120 or notices > 1000:
         # Let Docker remove a disk-backed anonymous volume with --rm. A million
         # orders plus two million journal rows should not consume host RAM as tmpfs.
         flags.extend(["--volume", "/var/lib/postgresql/data"])
@@ -125,7 +126,10 @@ def main() -> int:
         return subprocess.run(
             [sys.executable, "-m", "pytest", "-m", "integration", "-v", "tests/integration"],
             env=env,
-            timeout=3600
+            # Whole pytest process only. Database statement limits remain unchanged.
+            timeout=28800
+            if quarter > 25000
+            else 3600
             if finance > 250_003 or soak > 120 or notices > 1000
             else 1800
             if large

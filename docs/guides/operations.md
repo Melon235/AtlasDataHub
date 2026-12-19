@@ -5,17 +5,18 @@
 ## 上线顺序
 
 1. 在受控环境执行 `uv sync --frozen`，按 [配置样例](../../deploy/.env.example) 分别注入数据库、短效 JWT、缓存、导出和监控凭据。共享业务 API 使用 `ATLAS_SHARED_SESSIONS=1`。本地工作台另起进程。
-2. 备份控制库，暂停 API 写入、调度及全部消费者，执行 `make migrate`。迁移 `20261219_0011` 暂时独占锁定发件箱与任务表，按任务种类回填发件箱分组、补索引并新增接管次数。旧任务历史的接管次数从零起算。无对应任务或种类未知的发件箱会阻止迁移，先核对备份与事件来源。在大库预演锁表时间和存储增量。
-3. 用同一版代码启动 API 和消费者。Compose 的 `worker` 或 `full` 配置包含 `worker` 与 `notification-worker`。需要导出时另加 `exports` 配置，按 [受限账户设置](../stages/stage-13-report.md) 配置导出进程。仅启用 `core` 不会消费异步任务。
+2. 备份控制库，暂停 API 写入、调度及全部消费者，执行 `make migrate`。迁移 `20261219_0011` 暂时独占锁定发件箱与任务表，按任务种类回填发件箱分组、补索引并新增接管次数。旧任务历史的接管次数从零起算。无对应任务或种类未知的发件箱会阻止迁移，先核对备份与事件来源。迁移 `20261219_0012` 增加交付清单和逐批回执，保留存量账本的处理方式。启用新账本后禁止降级丢弃清单。所有 API 副本统一配置 `ATLAS_SETTLEMENT_SOURCES`，详见[结算接入指南](settlement-intake.md)。在大库预演锁表时间和存储增量。
+3. 用同一版代码启动 API 和消费者。Compose 的 `worker` 或 `full` 配置包含 `worker`、`notification-worker` 与 `settlement-worker`。需要导出时另加 `exports` 配置，按 [受限账户设置](../stages/stage-13-report.md) 配置导出进程。仅启用 `core` 不会消费异步任务。
 4. 先看所有副本抓取是否成功和队列快照是否可用。提交一笔质量检查和一笔通知，确认待派发、就绪和过期租约都能归零。再逐步恢复流量。
-5. 如果需要回到旧版本，先停止新旧生产者和消费者，保存累计接管统计，再对控制库回退至 `20261219_0010`，重启匹配版本。该回退保留原任务及发件箱，会丢失新增接管计数。不要直接回退有账务数据的 Stage 15 表。
+5. 需要回退时，先停写并停止调度及全部消费者。只要已创建要求来源清单的账本或存在交付记录，迁移就会拒绝回到 `0011`。此时保留 `0012`，修复后用兼容版本恢复。确实没有这两类数据时，才可退回 `0011` 再重启对应版本。继续退到 `0010` 还会丢失新增的接管计数，先保存统计。保留有账务数据的 Stage 15 表。
 
-独立进程的启动方式如下。三个命令在分别注入环境变量的运行单元中执行。专用导出进程不应使用控制面管理账号。
+分别在四个独立进程中注入对应环境变量并运行以下命令。专用导出进程使用受限身份。
 
 ```bash
 uv run --frozen --offline python -m services.control_plane.worker --lane critical
 uv run --frozen --offline python -m services.control_plane.worker --lane notifications
 uv run --frozen --offline python -m services.control_plane.export_worker
+uv run --frozen --offline python -m services.control_plane.delivery_worker
 ```
 
 | 消费者 | 负责的任务 | 维护工作 |
@@ -23,8 +24,9 @@ uv run --frozen --offline python -m services.control_plane.export_worker
 | critical | 权限到期、质量检查、月报重算 | 回收用量预留、清理过期导出 |
 | notifications | 权限变更通知、月报异议通知、订阅投递 | 异议和订阅名单分页、订阅闹钟 |
 | exports | 加密分块导出 | 独立入口、受限凭据和逐页复核 |
+| settlement | 处理已封单的结算批次 | 每次提交同时更新流水、订单、回执与清单进度 |
 
-原有 `--lane all` 保留兼容，能中转全部事件，领取非导出任务。希望保证关键任务不受通知积压影响时，使用上面的独立消费者。导出过期清理的指标按资源归到 `exports/purge`，实际清理进程是 critical 或 all。
+原有 `--lane all` 保留兼容，能中转全部事件，领取非导出任务。结算消费者读取独立的交付清单，不参与发件箱任务领取。希望保证关键任务不受通知积压影响时，使用上面的独立消费者。导出过期清理的指标按资源归到 `exports/purge`，实际清理进程是 critical 或 all。
 
 ## 容量怎么分配
 

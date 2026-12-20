@@ -94,6 +94,20 @@ async function display(name) {
     if (name === "audit")
         await loadAudit();
 }
+// Only quote the matching cell of a complete, single-row workbench policy table.
+// All interpretation and conflict decisions stay in the control plane.
+function policyFormula(alert) {
+    const lines = alert.doc_excerpt.trim().split(/\r?\n/).map(line => line.trim());
+    if (lines.length !== 3 || lines.some(line => !line.startsWith("|") || !line.endsWith("|")))
+        return null;
+    const [title, separator, row] = lines.map(line => line.slice(1, -1).split("|").map(cell => cell.trim()));
+    const fields = ["指标编码", "指标名称", "现行公式", "计量单位", "执行条件", "控制要点", "抽检下限", "控制说明"];
+    if ([title, separator, row].some(cells => cells.length !== fields.length) ||
+        fields.some((name, i) => title[i] !== name || !/^:?-{3,}:?$/.test(separator[i])) ||
+        !alert.metric_code || row[0] !== alert.metric_code)
+        return null;
+    return row[2] || null;
+}
 function renderAnswer(r) {
     const root = $("result");
     root.replaceChildren();
@@ -117,13 +131,22 @@ function renderAnswer(r) {
     overview.append(trace);
     for (const a of r.conflict_alerts) {
         const box = card(root, a.conflict_severity + " · 指标口径冲突", "alert");
-        box.append(el("p", a.conflict_summary));
+        const summary = a.conflict_summary === "Document and registered SQL reference different columns."
+            ? "制度公式与登记公式使用的字段不同，请复核后再采用本次查询金额。" : a.conflict_summary;
+        box.append(el("p", summary));
         const pair = el("div", null, "twocol");
         box.append(pair);
-        for (const [label, body, rev] of [["登记公式", a.db_sql_expression, a.expected_revision_id], ["制度依据 · " + a.citation_id, a.doc_excerpt, a.observed_revision_id]]) {
+        const formula = policyFormula(a);
+        const evidence = (formula ? "制度公式 · " : "制度依据 · ") + a.citation_id;
+        for (const [label, body, rev] of [["登记公式", a.db_sql_expression, a.expected_revision_id], [evidence, formula || a.doc_excerpt, a.observed_revision_id]]) {
             const col = el("div");
             col.append(el("h3", label), el("pre", body), el("small", rev));
             pair.append(col);
+        }
+        if (formula) {
+            const original = el("details");
+            original.append(el("summary", "查看制度原文摘录 · " + a.citation_id), el("pre", a.doc_excerpt));
+            box.append(original);
         }
     }
     const answer = card(root, "结构化结论");

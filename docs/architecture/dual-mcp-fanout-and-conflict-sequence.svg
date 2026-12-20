@@ -1,53 +1,53 @@
 <?xml version='1.0' encoding='utf-8'?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 810" role="img" aria-labelledby="title desc" font-family="system-ui, sans-serif">
-  <title id="title">Dual MCP fan-out and result release</title>
-  <desc id="desc">Both branches share a trace. A terminal SQL decision cancels and settles sibling work before the response.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 810" role="img" aria-labelledby="title desc" lang="zh-CN" font-family="system-ui, PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+  <title id="title">双 MCP 查询与结果交付</title>
+  <desc id="desc">数据与知识分支共享追踪上下文。SQL 触发终态阻断时，协调器取消尚未完成的本地任务并等待结束。</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
       <path d="M 0 0 L 10 5 L 0 10 z" fill="#466b84" />
     </marker>
   </defs>
   <rect x="0" y="0" width="1080" height="810" rx="0" fill="#f4f7fb" stroke="none" />
-  <text x="38" y="38" fill="#385570" font-size="13" font-weight="650">ATLASDATAHUB  /  ENGINEERING ATLAS</text>
-  <text x="1042" y="38" fill="#385570" font-size="13" font-weight="650" text-anchor="end">02  /  SEQUENCE</text>
-  <text x="38" y="83" fill="#16293d" font-size="32" font-weight="680">Dual MCP fan-out and result release</text>
-  <text x="38" y="113" fill="#435971" font-size="16" font-weight="400">Both branches share a trace. A terminal SQL decision cancels and settles sibling work before the response.</text>
+  <text x="38" y="38" fill="#385570" font-size="13" font-weight="650">AtlasDataHub</text>
+  <text x="1042" y="38" fill="#385570" font-size="13" font-weight="650" text-anchor="end">问数时序</text>
+  <text x="38" y="83" fill="#16293d" font-size="32" font-weight="680">双 MCP 查询与结果交付</text>
+  <text x="38" y="113" fill="#435971" font-size="16" font-weight="400">一次问数按需发起 SQL 查询和制度检索，终态阻断与正常交付走不同的路径。</text>
   <rect x="34" y="145" width="192" height="43" rx="12" fill="#24415d" stroke="none" />
-  <text x="130" y="173" fill="#fff" font-size="17" font-weight="650" text-anchor="middle">Assistant</text>
+  <text x="130" y="173" fill="#fff" font-size="17" font-weight="650" text-anchor="middle">问数助手</text>
   <path d="M130 190 V706" fill="none" stroke="#afc0cd" stroke-width="2" stroke-dasharray="6 5" />
   <rect x="304" y="145" width="192" height="43" rx="12" fill="#24415d" stroke="none" />
-  <text x="400" y="173" fill="#fff" font-size="17" font-weight="650" text-anchor="middle">Coordinator</text>
+  <text x="400" y="173" fill="#fff" font-size="17" font-weight="650" text-anchor="middle">并发协调器</text>
   <path d="M400 190 V706" fill="none" stroke="#afc0cd" stroke-width="2" stroke-dasharray="6 5" />
   <rect x="571" y="145" width="192" height="43" rx="12" fill="#24415d" stroke="none" />
   <text x="667" y="173" fill="#fff" font-size="17" font-weight="650" text-anchor="middle">Data MCP</text>
   <path d="M667 190 V706" fill="none" stroke="#afc0cd" stroke-width="2" stroke-dasharray="6 5" />
   <rect x="842" y="145" width="192" height="43" rx="12" fill="#24415d" stroke="none" />
-  <text x="938" y="173" fill="#fff" font-size="17" font-weight="650" text-anchor="middle">Knowledge MCP</text>
+  <text x="938" y="173" fill="#fff" font-size="17" font-weight="650" text-anchor="middle">AtlasRAG MCP</text>
   <path d="M938 190 V706" fill="none" stroke="#afc0cd" stroke-width="2" stroke-dasharray="6 5" />
   <path d="M130 237 H400" fill="none" stroke="#466b84" stroke-width="2" marker-end="url(#arrow)" />
-  <text x="265.0" y="229" fill="#223044" font-size="14" font-weight="580" text-anchor="middle">Principal · scope · trace</text>
+  <text x="265.0" y="229" fill="#223044" font-size="14" font-weight="580" text-anchor="middle">用户身份、授权范围、trace ID</text>
   <path d="M400 280 H667" fill="none" stroke="#466b84" stroke-width="2" marker-end="url(#arrow)" />
-  <text x="533.5" y="272" fill="#223044" font-size="14" font-weight="580" text-anchor="middle">Compile SQL and apply RLS</text>
+  <text x="533.5" y="272" fill="#223044" font-size="14" font-weight="580" text-anchor="middle">编译 SQL，应用行级过滤</text>
   <path d="M400 327 H938" fill="none" stroke="#466b84" stroke-width="2" marker-end="url(#arrow)" />
-  <text x="669.0" y="319" fill="#223044" font-size="14" font-weight="580" text-anchor="middle">Search PDF / DOCX / XLSX / MD / TXT</text>
+  <text x="669.0" y="319" fill="#223044" font-size="14" font-weight="580" text-anchor="middle">检索 PDF、DOCX、XLSX、MD、TXT</text>
   <rect x="40" y="351" width="1000" height="40" rx="12" fill="#f6e4e2" stroke="none" />
-  <text x="53" y="377" fill="#8c3734" font-size="16" font-weight="680">Blocked SQL</text>
-  <text x="194" y="377" fill="#223044" font-size="15" font-weight="400">Return no rows, evidence or alerts. Record the decision.</text>
+  <text x="53" y="377" fill="#8c3734" font-size="16" font-weight="680">SQL 被阻断</text>
+  <text x="194" y="377" fill="#223044" font-size="15" font-weight="400">记录拒绝决定，清除结果行、制度引用和告警。</text>
   <path d="M667 431 H400" fill="none" stroke="#466b84" stroke-width="2" marker-end="url(#arrow)" />
-  <text x="533.5" y="423" fill="#223044" font-size="14" font-weight="580" text-anchor="middle">Terminal decision</text>
+  <text x="533.5" y="423" fill="#223044" font-size="14" font-weight="580" text-anchor="middle">返回终态拒绝</text>
   <path d="M400 475 H938" fill="none" stroke="#466b84" stroke-width="2" marker-end="url(#arrow)" />
-  <text x="669.0" y="467" fill="#223044" font-size="14" font-weight="580" text-anchor="middle">Cancel outstanding siblings and await settlement</text>
+  <text x="669.0" y="467" fill="#223044" font-size="14" font-weight="580" text-anchor="middle">取消尚未完成的本地分支并等待结束</text>
   <path d="M400 519 H130" fill="none" stroke="#466b84" stroke-width="2" marker-end="url(#arrow)" />
   <text x="265.0" y="511" fill="#223044" font-size="14" font-weight="580" text-anchor="middle">retry_budget = 0</text>
   <rect x="40" y="541" width="1000" height="40" rx="12" fill="#dcedeb" stroke="none" />
-  <text x="53" y="567" fill="#1d625a" font-size="16" font-weight="680">Allowed SQL</text>
-  <text x="194" y="567" fill="#223044" font-size="15" font-weight="400">Apply row limits and recheck authorization before publication.</text>
+  <text x="53" y="567" fill="#1d625a" font-size="16" font-weight="680">SQL 获准执行</text>
+  <text x="194" y="567" fill="#223044" font-size="15" font-weight="400">限制返回行数，交付前再次检查授权。</text>
   <path d="M667 618 H400" fill="none" stroke="#466b84" stroke-width="2" marker-end="url(#arrow)" />
-  <text x="533.5" y="610" fill="#223044" font-size="14" font-weight="580" text-anchor="middle">Bounded, filtered rows</text>
+  <text x="533.5" y="610" fill="#223044" font-size="14" font-weight="580" text-anchor="middle">返回过滤后的结果行</text>
   <path d="M938 660 H400" fill="none" stroke="#466b84" stroke-width="2" marker-end="url(#arrow)" />
-  <text x="669.0" y="652" fill="#223044" font-size="14" font-weight="580" text-anchor="middle">Local evidence · ACL · revision and hash</text>
+  <text x="669.0" y="652" fill="#223044" font-size="14" font-weight="580" text-anchor="middle">通过 ACL 校验的本地证据、修订号与哈希</text>
   <path d="M400 706 H130" fill="none" stroke="#466b84" stroke-width="2" marker-end="url(#arrow)" />
-  <text x="265.0" y="698" fill="#223044" font-size="14" font-weight="580" text-anchor="middle">Rows · metric · local evidence</text>
-  <text x="40" y="750" fill="#223044" font-size="16" font-weight="400">Conflict check: verify governing document → compare revision/hash → compare formula, units and exclusions.</text>
-  <text x="40" y="782" fill="#435971" font-size="15">Knowledge boundary: signed identity · effective domain · classification ceiling · document ACL · version scope.</text>
+  <text x="265.0" y="698" fill="#223044" font-size="14" font-weight="580" text-anchor="middle">返回数据、指标定义和制度证据</text>
+  <text x="40" y="750" fill="#223044" font-size="16" font-weight="400">口径核验先确认治理文档，再比较修订号和哈希。出现变化时核对公式、单位与排除条件。</text>
+  <text x="40" y="782" fill="#435971" font-size="15">检索范围由签名身份、业务域、密级、文档 ACL 和版本约束共同确定。</text>
 </svg>

@@ -33,8 +33,14 @@ pytestmark = pytest.mark.integration
 
 
 def publish_data(
-    resource: WarehouseMaterializerResource, pipeline: Pipeline, env: dict[str, str]
+    resource: WarehouseMaterializerResource,
+    pipeline: Pipeline,
+    env: dict[str, str],
+    *,
+    orders: int = 2,
 ) -> PostgresWarehouseReadOnlyExecutor:
+    if not 2 <= orders <= 100003:
+        raise ValueError("Invalid finance journey order count")
     p = monthly_sales(pipeline)
     with psycopg.connect(env["WAREHOUSE_WRITER_DSN"]) as cursor:
         cursor.execute(
@@ -50,6 +56,13 @@ def publish_data(
                 "INSERT INTO {} VALUES ('person-2','east',80,8,now(),'2026-09',2),('person-3','east',150,20,now(),'2026-08',3),('person-4','west',300,40,now(),'2026-09',4)"
             ).format(ident(p.raw))
         )
+        if orders > 2:
+            cursor.execute(
+                sql.SQL(
+                    "INSERT INTO {} SELECT 'private-journey-' || i, 'east',12,2,now(),'2026-09',i FROM generate_series(5,%s) AS i"
+                ).format(ident(p.raw)),
+                (orders + 2,),
+            )
     with control_uow() as tx:
         tx.data_assets.create(p.asset)
         tx.commit()

@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 658" lang="zh-CN" role="img" aria-labelledby="title desc" font-family="system-ui, PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+  <title id="title">一份月报怎样成为关账凭证</title>
+  <desc id="desc">销售明细与两份独立的来源清单在订单号上核对。消费者把每批流水和回执一起提交，财务复核差异后才能关账。</desc>
+  <defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#577388"/></marker></defs>
+  <rect width="1000" height="658" rx="16" fill="#f3f7fa"/>
+  <text x="34" y="33" font-size="14" font-weight="750" fill="#17776e" text-anchor="start">ATLASDATAHUB</text>
+  <text x="966" y="33" font-size="13" font-weight="650" fill="#38566d" text-anchor="end">财务流程　/　共享业务 API</text>
+  <text x="34" y="75" font-size="30" font-weight="760" fill="#102e48" text-anchor="start">一份月报怎样成为关账凭证</text>
+  <rect x="34" y="101" width="282" height="136" rx="12" fill="#fff" stroke="#cedce7"/>
+  <text x="51" y="128" font-size="14" font-weight="630" fill="#166d79" text-anchor="start">财务分析员</text>
+  <text x="51" y="159" font-size="20" font-weight="700" fill="#152f43" text-anchor="start">销售订单</text>
+  <text x="51" y="189" font-size="16" font-weight="400" fill="#30495f" text-anchor="start">导出获批的月报版次</text>
+  <text x="51" y="214" font-size="16" font-weight="400" fill="#30495f" text-anchor="start">验文件摘要，按订单键入账</text>
+  <rect x="359" y="101" width="282" height="136" rx="12" fill="#fff" stroke="#cedce7"/>
+  <text x="376" y="128" font-size="14" font-weight="630" fill="#166d79" text-anchor="start">各来源签发人</text>
+  <text x="376" y="159" font-size="20" font-weight="700" fill="#152f43" text-anchor="start">来源清单</text>
+  <text x="376" y="189" font-size="16" font-weight="400" fill="#30495f" text-anchor="start">ERP 收款，银行退款</text>
+  <text x="376" y="214" font-size="16" font-weight="400" fill="#30495f" text-anchor="start">独立声明笔数、金额与摘要</text>
+  <rect x="684" y="101" width="282" height="136" rx="12" fill="#fff" stroke="#cedce7"/>
+  <text x="701" y="128" font-size="14" font-weight="630" fill="#166d79" text-anchor="start">独立上传账户</text>
+  <text x="701" y="159" font-size="20" font-weight="700" fill="#152f43" text-anchor="start">并发上传</text>
+  <text x="701" y="189" font-size="16" font-weight="400" fill="#30495f" text-anchor="start">202 表示接收成功</text>
+  <text x="701" y="214" font-size="16" font-weight="400" fill="#30495f" text-anchor="start">收齐并核对后由签发人封单</text>
+  <rect x="34" y="469" width="282" height="136" rx="12" fill="#fff" stroke="#cedce7"/>
+  <text x="51" y="496" font-size="14" font-weight="630" fill="#a14629" text-anchor="start">申请调整</text>
+  <text x="51" y="527" font-size="20" font-weight="700" fill="#152f43" text-anchor="start">逐单对账</text>
+  <text x="51" y="557" font-size="16" font-weight="400" fill="#30495f" text-anchor="start">两单各差 1 分，方向相反</text>
+  <text x="51" y="582" font-size="16" font-weight="400" fill="#30495f" text-anchor="start">净额相等也会拦截关账</text>
+  <rect x="359" y="469" width="282" height="136" rx="12" fill="#fff" stroke="#cedce7"/>
+  <text x="376" y="496" font-size="14" font-weight="630" fill="#137566" text-anchor="start">保存只读快照</text>
+  <text x="376" y="527" font-size="20" font-weight="700" fill="#152f43" text-anchor="start">独立关账</text>
+  <text x="376" y="557" font-size="16" font-weight="400" fill="#30495f" text-anchor="start">核对差异审批与所有回执</text>
+  <text x="376" y="582" font-size="16" font-weight="400" fill="#30495f" text-anchor="start">旧版本确认返回 409</text>
+  <rect x="684" y="469" width="282" height="136" rx="12" fill="#fff" stroke="#cedce7"/>
+  <text x="701" y="496" font-size="14" font-weight="630" fill="#137566" text-anchor="start">保留原快照</text>
+  <text x="701" y="527" font-size="20" font-weight="700" fill="#152f43" text-anchor="start">迟到退款</text>
+  <text x="701" y="557" font-size="16" font-weight="400" fill="#30495f" text-anchor="start">次月新增一笔 50 分退款</text>
+  <text x="701" y="582" font-size="16" font-weight="400" fill="#30495f" text-anchor="start">同一事件重投只结转一次</text>
+  <path d="M643 169H677" fill="none" stroke="#577388" stroke-width="2" marker-end="url(#arrow)"/>
+  <path d="M175 238V275" fill="none" stroke="#577388" stroke-width="2" marker-end="url(#arrow)"/>
+  <path d="M825 238V275" fill="none" stroke="#577388" stroke-width="2" marker-end="url(#arrow)"/>
+  <rect x="34" y="281" width="932" height="145" rx="12" fill="#153750" stroke="none"/>
+  <text x="53" y="313" font-size="21" font-weight="720" fill="#ffffff" text-anchor="start">结算消费者</text>
+  <text x="945" y="312" font-size="14" font-weight="610" fill="#acdfe4" text-anchor="end">PostgreSQL   /   SERIALIZABLE</text>
+  <text x="53" y="346" font-size="17" font-weight="400" fill="#e0edf6" text-anchor="start">按账本互斥，重新检查两方授权。一个事务最多处理同一清单的 4 个连续批次。</text>
+  <rect x="53" y="367" width="205" height="38" rx="6" fill="#25506b" stroke="none"/>
+  <text x="155" y="392" font-size="16" font-weight="600" fill="#fff" text-anchor="middle">不可变流水</text>
+  <text x="270" y="393" font-size="19" font-weight="600" fill="#b5cfe2" text-anchor="middle">+</text>
+  <rect x="282" y="367" width="205" height="38" rx="6" fill="#25506b" stroke="none"/>
+  <text x="384" y="392" font-size="16" font-weight="600" fill="#fff" text-anchor="middle">订单与余额</text>
+  <text x="499" y="393" font-size="19" font-weight="600" fill="#b5cfe2" text-anchor="middle">+</text>
+  <rect x="511" y="367" width="205" height="38" rx="6" fill="#25506b" stroke="none"/>
+  <text x="613" y="392" font-size="16" font-weight="600" fill="#fff" text-anchor="middle">逐批入账回执</text>
+  <text x="728" y="393" font-size="19" font-weight="600" fill="#b5cfe2" text-anchor="middle">+</text>
+  <rect x="740" y="367" width="205" height="38" rx="6" fill="#25506b" stroke="none"/>
+  <text x="842" y="392" font-size="16" font-weight="600" fill="#fff" text-anchor="middle">清单游标与审计</text>
+  <path d="M175 427V463" fill="none" stroke="#577388" stroke-width="2" marker-end="url(#arrow)"/>
+  <path d="M318 537H352" fill="none" stroke="#577388" stroke-width="2" marker-end="url(#arrow)"/>
+  <path d="M643 537H677" fill="none" stroke="#577388" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="34" y="637" font-size="16" font-weight="530" fill="#3c5669" text-anchor="start">提交前中断会整组回滚。接管者从最后一次已提交的游标继续。</text>
+</svg>

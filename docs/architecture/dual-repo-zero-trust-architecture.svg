@@ -1,35 +1,36 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 394" role="img" aria-labelledby="title desc" font-family="system-ui, sans-serif">
-  <title id="title">How a governed question reaches data and documents</title>
-  <desc id="desc">A signed-in analyst reaches the AtlasDataHub control plane. The plan can call its Data MCP and the separate AtlasRAG Knowledge MCP in parallel. The assistant checks authorization before releasing the answer. The warehouse and document index are separate.</desc>
-  <defs>
-    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="4" markerHeight="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#526b81"/></marker>
-  </defs>
-  <rect width="680" height="394" rx="12" fill="#f4f7fb"/>
-  <g fill="#19324b">
-    <text x="22" y="42" font-size="26" font-weight="700">From question to evidence</text>
-    <rect x="22" y="64" width="636" height="75" rx="9" fill="#203e56"/>
-    <text x="40" y="95" font-size="21" font-weight="650" fill="white">AtlasDataHub control plane</text>
-    <text x="40" y="122" font-size="17" fill="#e2edf3">Portal → authenticated request → LangGraph plan</text>
-  </g>
-  <path d="M340 139V155H175V177 M340 155H505V177" stroke="#526b81" stroke-width="3" fill="none"/>
-  <g fill="none" stroke="#526b81" stroke-width="3" marker-end="url(#arrow)">
-    <path d="M175 166V180"/><path d="M505 166V180"/>
-  </g>
-  <rect x="22" y="184" width="307" height="126" rx="9" stroke="#b3c8d7" fill="white"/>
-  <rect x="351" y="184" width="307" height="126" rx="9" stroke="#91c4b9" fill="#e2f2ec"/>
-  <g fill="#19324b">
-    <text x="40" y="214" font-size="21" font-weight="650">Data MCP</text>
-    <text x="40" y="242" font-size="17">AtlasDataHub · PolicyCompiler</text>
-    <text x="40" y="266" font-size="17">Row filters + bounded reads</text>
-    <text x="40" y="290" font-size="17">Published tables → rows</text>
-    <text x="369" y="214" font-size="21" font-weight="650">Knowledge MCP</text>
-    <text x="369" y="242" font-size="17">AtlasRAG · search_domain_docs</text>
-    <text x="369" y="266" font-size="17">Local documents + ACLs</text>
-    <text x="369" y="290" font-size="17">Evidence → revisions + citations</text>
-  </g>
-  <g fill="none" stroke="#526b81" stroke-width="3">
-    <path d="M175 310V326H505V310"/><path d="M340 326V345" marker-end="url(#arrow)"/>
-  </g>
-  <rect x="22" y="350" width="636" height="34" rx="6" fill="#dfe9f2"/>
-  <text x="340" y="373" text-anchor="middle" font-size="17" font-weight="600" fill="#19324b">Assistant · compare metric and policy · recheck access · audit</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 465" role="img" aria-labelledby="title desc" lang="zh-CN" font-family="system-ui, PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+  <title id="title">AtlasDataHub 系统架构</title>
+  <desc id="desc">分析员和治理人员通过两个门户进入控制面。问数按需查询发布表和独立 AtlasRAG 服务。数据从 Dagster 发布，制度从共享目录同步。</desc>
+  <defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#56758a"/></marker></defs>
+  <rect x="1" y="1" width="758" height="463" rx="10" fill="#f5f8fa" stroke="#d5dfe5"/>
+  <text x="25" y="39" font-size="25" font-weight="650" fill="#19364a">AtlasDataHub 系统架构</text>
+  <rect x="24" y="56" width="344" height="66" rx="10" fill="#fff" stroke="#c1ced8"/>
+  <rect x="392" y="56" width="344" height="66" rx="10" fill="#fff" stroke="#c1ced8"/>
+  <text x="40" y="83" font-size="20" font-weight="650" fill="#19364a">业务工作台</text>
+  <text x="40" y="107" font-size="16" font-weight="400" fill="#19364a">问数、制度引用、资产血缘</text>
+  <text x="408" y="83" font-size="20" font-weight="650" fill="#19364a">治理控制台</text>
+  <text x="408" y="107" font-size="16" font-weight="400" fill="#19364a">资产目录、数据发布、制度更新</text>
+  <path d="M196 122v17" fill="none" stroke="#56758a" stroke-width="2" marker-end="url(#arrow)"/>
+  <path d="M564 122v17" fill="none" stroke="#56758a" stroke-width="2" marker-end="url(#arrow)"/>
+  <rect x="24" y="144" width="712" height="75" rx="10" fill="#203e56" stroke="#203e56"/>
+  <text x="40" y="175" font-size="21" font-weight="650" fill="#fff">AtlasDataHub 控制面</text>
+  <text x="40" y="202" font-size="17" font-weight="400" fill="#e4eef5">FastAPI 鉴权与审计 · 指标目录 · LangGraph 问数编排</text>
+  <path d="M196 219v21" fill="none" stroke="#56758a" stroke-width="2" marker-end="url(#arrow)"/>
+  <path d="M564 219v21" fill="none" stroke="#56758a" stroke-width="2" marker-end="url(#arrow)"/>
+  <rect x="24" y="245" width="344" height="102" rx="10" fill="#fff" stroke="#afc6d5"/>
+  <rect x="392" y="245" width="344" height="102" rx="10" fill="#e4f3ed" stroke="#9abfb3"/>
+  <text x="40" y="276" font-size="20" font-weight="650" fill="#19364a">Data MCP</text>
+  <text x="40" y="304" font-size="16" font-weight="400" fill="#19364a">PolicyCompiler 编译只读 SQL</text>
+  <text x="40" y="329" font-size="16" font-weight="400" fill="#19364a">按行过滤并限制返回行数</text>
+  <text x="408" y="276" font-size="20" font-weight="650" fill="#19364a">AtlasRAG · 独立知识服务</text>
+  <text x="408" y="304" font-size="16" font-weight="400" fill="#19364a">通过 MCP 调用 search_domain_docs</text>
+  <text x="408" y="329" font-size="16" font-weight="400" fill="#19364a">按文档 ACL 检索，返回可追溯的引用</text>
+  <path d="M196 380v-28" fill="none" stroke="#56758a" stroke-width="2" marker-end="url(#arrow)"/>
+  <path d="M564 380v-28" fill="none" stroke="#56758a" stroke-width="2" marker-end="url(#arrow)"/>
+  <rect x="24" y="384" width="344" height="61" rx="10" fill="#edf2f6" stroke="#c5d3dc"/>
+  <rect x="392" y="384" width="344" height="61" rx="10" fill="#edf5f1" stroke="#c5d8cf"/>
+  <text x="40" y="409" font-size="17" font-weight="650" fill="#19364a">数据来源</text>
+  <text x="40" y="432" font-size="16" font-weight="400" fill="#19364a">Dagster 脱敏、质量检查、发布表</text>
+  <text x="408" y="409" font-size="17" font-weight="650" fill="#19364a">制度来源</text>
+  <text x="408" y="432" font-size="16" font-weight="400" fill="#19364a">共享知识目录 → atlasrag sync</text>
 </svg>

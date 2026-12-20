@@ -104,11 +104,8 @@ class Live:
 
 
 def executable_path() -> str:
-    executable = (
-        shutil.which(os.environ.get("ATLASRAG_EXECUTABLE", ""))
-        or "/home/melon/projects/AtlasRAG/.worktrees/stage-13-enterprise-mcp/.venv/bin/atlasrag"
-    )
-    if not os.access(executable, os.X_OK):
+    executable = shutil.which(os.getenv("ATLASRAG_EXECUTABLE") or "atlasrag")
+    if executable is None:
         pytest.skip("AtlasRAG Stage 13 CLI unavailable")
     return executable
 

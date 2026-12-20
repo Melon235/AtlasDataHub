@@ -6,6 +6,10 @@
 
 [每轮的数值汇总 CSV](settlement-mixed.csv) · [实验驱动](../../scripts/compare_settlement.py) · [业务正确性核对](../../tests/integration/test_mixed_settlement.py) · [实现取舍](../stages/stage-18-report.md) · [单进程季度成本](settlement-quarter.md)
 
+![入账速度、批次等待时间、读请求成功数和上传限流次数](settlement-mixed.svg)
+
+图中 17、18 表示服务版本。使用 `python3 -m scripts.settlement_chart` 从上述 CSV 生成[中文图表](settlement-mixed.svg)和[英文图表](settlement-mixed.en.svg)。[一致性测试](../../tests/stage19/test_settlement_chart.py)逐次对照两张图与表内数字。
+
 ## 工作量与判定
 
 每次新建临时 PostgreSQL 17.8 和 Redis 8.2.10。一个租户、三个账期，每期 20,000 张不同订单，ERP 文件含收款、银行文件含退款。每个来源每期 100 批，每批 200 笔。每次共 **60,000 张合成订单、120,000 笔流水、600 批、6 份来源清单**。期末三份关账快照的净额合计 600,000 元。各次重复同一数据分布，不能把多次重复相加当成单库规模。

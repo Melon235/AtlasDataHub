@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 658" lang="en" role="img" aria-labelledby="title desc" font-family="system-ui, PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+  <title id="title">From a revised report to a closed ledger</title>
+  <desc id="desc">Reconcile sales with separate ERP and bank declarations. Commit journal entries and receipts together. Resolve differences before close.</desc>
+  <defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#577388"/></marker></defs>
+  <rect width="1000" height="658" rx="16" fill="#f3f7fa"/>
+  <text x="34" y="33" font-size="14" font-weight="750" fill="#17776e" text-anchor="start">ATLASDATAHUB</text>
+  <text x="966" y="33" font-size="13" font-weight="650" fill="#38566d" text-anchor="end">MONTH CLOSE   /   SHARED API</text>
+  <text x="34" y="75" font-size="30" font-weight="760" fill="#102e48" text-anchor="start">From a revised report to a closed ledger</text>
+  <rect x="34" y="101" width="282" height="136" rx="12" fill="#fff" stroke="#cedce7"/>
+  <text x="51" y="128" font-size="14" font-weight="630" fill="#166d79" text-anchor="start">Finance analyst</text>
+  <text x="51" y="159" font-size="20" font-weight="700" fill="#152f43" text-anchor="start">Sales orders</text>
+  <text x="51" y="189" font-size="14" font-weight="400" fill="#30495f" text-anchor="start">Export the approved edition</text>
+  <text x="51" y="214" font-size="14" font-weight="400" fill="#30495f" text-anchor="start">Verify the file, load by order ID</text>
+  <rect x="359" y="101" width="282" height="136" rx="12" fill="#fff" stroke="#cedce7"/>
+  <text x="376" y="128" font-size="14" font-weight="630" fill="#166d79" text-anchor="start">Source controllers</text>
+  <text x="376" y="159" font-size="20" font-weight="700" fill="#152f43" text-anchor="start">Source declarations</text>
+  <text x="376" y="189" font-size="14" font-weight="400" fill="#30495f" text-anchor="start">ERP payments, bank refunds</text>
+  <text x="376" y="214" font-size="14" font-weight="400" fill="#30495f" text-anchor="start">Declare counts, sums and digests</text>
+  <rect x="684" y="101" width="282" height="136" rx="12" fill="#fff" stroke="#cedce7"/>
+  <text x="701" y="128" font-size="14" font-weight="630" fill="#166d79" text-anchor="start">Separate senders</text>
+  <text x="701" y="159" font-size="20" font-weight="700" fill="#152f43" text-anchor="start">Concurrent uploads</text>
+  <text x="701" y="189" font-size="14" font-weight="400" fill="#30495f" text-anchor="start">202 confirms durable receipt</text>
+  <text x="701" y="214" font-size="14" font-weight="400" fill="#30495f" text-anchor="start">Seal only after all parts match</text>
+  <rect x="34" y="469" width="282" height="136" rx="12" fill="#fff" stroke="#cedce7"/>
+  <text x="51" y="496" font-size="14" font-weight="630" fill="#a14629" text-anchor="start">Submit adjustments</text>
+  <text x="51" y="527" font-size="20" font-weight="700" fill="#152f43" text-anchor="start">Reconciliation</text>
+  <text x="51" y="557" font-size="14" font-weight="400" fill="#30495f" text-anchor="start">Two orders differ by ±1 cent</text>
+  <text x="51" y="582" font-size="14" font-weight="400" fill="#30495f" text-anchor="start">Equal totals still block closing</text>
+  <rect x="359" y="469" width="282" height="136" rx="12" fill="#fff" stroke="#cedce7"/>
+  <text x="376" y="496" font-size="14" font-weight="630" fill="#137566" text-anchor="start">Freeze the closing snapshot</text>
+  <text x="376" y="527" font-size="20" font-weight="700" fill="#152f43" text-anchor="start">Independent close</text>
+  <text x="376" y="557" font-size="14" font-weight="400" fill="#30495f" text-anchor="start">Check approvals and receipts</text>
+  <text x="376" y="582" font-size="14" font-weight="400" fill="#30495f" text-anchor="start">Reject stale versions with 409</text>
+  <rect x="684" y="469" width="282" height="136" rx="12" fill="#fff" stroke="#cedce7"/>
+  <text x="701" y="496" font-size="14" font-weight="630" fill="#137566" text-anchor="start">Keep the prior close intact</text>
+  <text x="701" y="527" font-size="20" font-weight="700" fill="#152f43" text-anchor="start">Late refund</text>
+  <text x="701" y="557" font-size="14" font-weight="400" fill="#30495f" text-anchor="start">50 cents arrive next month</text>
+  <text x="701" y="582" font-size="14" font-weight="400" fill="#30495f" text-anchor="start">A replay produces one carry</text>
+  <path d="M643 169H677" fill="none" stroke="#577388" stroke-width="2" marker-end="url(#arrow)"/>
+  <path d="M175 238V275" fill="none" stroke="#577388" stroke-width="2" marker-end="url(#arrow)"/>
+  <path d="M825 238V275" fill="none" stroke="#577388" stroke-width="2" marker-end="url(#arrow)"/>
+  <rect x="34" y="281" width="932" height="145" rx="12" fill="#153750" stroke="none"/>
+  <text x="53" y="313" font-size="21" font-weight="720" fill="#ffffff" text-anchor="start">Settlement worker</text>
+  <text x="945" y="312" font-size="14" font-weight="610" fill="#acdfe4" text-anchor="end">PostgreSQL   /   SERIALIZABLE</text>
+  <text x="53" y="346" font-size="16" font-weight="400" fill="#e0edf6" text-anchor="start">Lock the book and recheck both actors. A transaction can post up to four consecutive parts.</text>
+  <rect x="53" y="367" width="205" height="38" rx="6" fill="#25506b" stroke="none"/>
+  <text x="155" y="392" font-size="16" font-weight="600" fill="#fff" text-anchor="middle">Journal entries</text>
+  <text x="270" y="393" font-size="19" font-weight="600" fill="#b5cfe2" text-anchor="middle">+</text>
+  <rect x="282" y="367" width="205" height="38" rx="6" fill="#25506b" stroke="none"/>
+  <text x="384" y="392" font-size="16" font-weight="600" fill="#fff" text-anchor="middle">Order balances</text>
+  <text x="499" y="393" font-size="19" font-weight="600" fill="#b5cfe2" text-anchor="middle">+</text>
+  <rect x="511" y="367" width="205" height="38" rx="6" fill="#25506b" stroke="none"/>
+  <text x="613" y="392" font-size="16" font-weight="600" fill="#fff" text-anchor="middle">Posting receipts</text>
+  <text x="728" y="393" font-size="19" font-weight="600" fill="#b5cfe2" text-anchor="middle">+</text>
+  <rect x="740" y="367" width="205" height="38" rx="6" fill="#25506b" stroke="none"/>
+  <text x="842" y="392" font-size="16" font-weight="600" fill="#fff" text-anchor="middle">Cursor and audit</text>
+  <path d="M175 427V463" fill="none" stroke="#577388" stroke-width="2" marker-end="url(#arrow)"/>
+  <path d="M318 537H352" fill="none" stroke="#577388" stroke-width="2" marker-end="url(#arrow)"/>
+  <path d="M643 537H677" fill="none" stroke="#577388" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="34" y="637" font-size="15" font-weight="530" fill="#3c5669" text-anchor="start">A crash before commit rolls back the group. The next worker resumes at the last durable cursor.</text>
+</svg>

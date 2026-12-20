@@ -30,11 +30,10 @@ from services.workbench.contracts import WorkbenchConfig
 from services.workbench.runtime import WorkbenchRuntime
 
 HOST = "127.0.0.1"
-FALLBACK = "/home/melon/projects/AtlasRAG/.worktrees/stage-13-enterprise-mcp/.venv/bin/atlasrag"
 
 
 def executable_path() -> str:
-    name = os.getenv("ATLASRAG_EXECUTABLE") or FALLBACK
+    name = os.getenv("ATLASRAG_EXECUTABLE") or "atlasrag"
     path = shutil.which(name)
     if not path:
         raise RuntimeError("未找到本地知识服务，请配置 ATLASRAG_EXECUTABLE。")

@@ -1,9 +1,13 @@
-"""One finance employee reconciles a corrected edition and downloads its orders through the shared business API."""
+"""Follow an approved report through close, carry-forward and revocation."""
 
 import asyncio
+import hashlib
 import json
+import os
 import secrets
+from collections.abc import Callable
 from decimal import Decimal
+from time import perf_counter
 from typing import Any
 from uuid import uuid4
 
@@ -13,10 +17,10 @@ import pytest
 from services.assistant.llm_adapter import OpenAiCompatibleLlmConfig, OpenAiCompatibleSynthesizer
 from services.assistant.service import AssistantOrchestrationService
 from services.control_plane.auth.sessions import SharedSessions
-from services.control_plane.database import control_uow
+from services.control_plane.database import ControlPool, control_uow
 from services.control_plane.main import create_control_plane_app
 from services.control_plane.schemas.contracts import ClearanceLevel, Principal
-from services.control_plane.services.export_csv import HEADER
+from services.control_plane.services.delivery_work import DeliveryWorker
 from services.control_plane.services.export_files import ExportCipher
 from services.control_plane.services.export_work import ExportWorker
 from services.control_plane.services.jobs import JobService
@@ -49,6 +53,10 @@ from tests.stage10.fixtures import (
     Document,
 )
 from tests.stage11.test_quota import ADMIN
+from tests.stage18.permissions import settlement_dsn as settlement_dsn
+from tests.stage19.close import ACTORS, Journey
+from tests.stage19.journal import SalesMonth
+from tests.stage19.reconcile import check_effects
 from tests.unit.test_data_mcp_tools_e2e import AUTH
 from tests.unit.test_dual_mcp_clients import DATA, MINTER, RAG
 from tests.unit.test_repositories_uow import audit, policy
@@ -70,17 +78,50 @@ def test_finance_journey(
     pipeline: Pipeline,
     env: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
+    settlement_dsn: str,
+    isolated: tuple[str, str],
+    pytestconfig: pytest.Config,
 ) -> None:
     monkeypatch.setenv("ATLAS_EXPORT_KEY_HEX", secrets.token_hex(32))
-    warehouse = publish_data(resource, pipeline, env)
-    asyncio.run(_reconcile(warehouse, pipeline, env))
+    monkeypatch.setenv("ATLAS_SETTLEMENT_SOURCES", "ERP,BANK")
+    sales = SalesMonth(int(os.environ.get("ATLAS_TEST_JOURNEY_ORDERS", "2")))
+    parts = int(os.environ.get("ATLAS_TEST_JOURNEY_PARTS", "4"))
+    reporter = pytestconfig.pluginmanager.get_plugin("terminalreporter")
+
+    def log(line: str) -> None:
+        if reporter:
+            reporter.write_line("journey " + line)
+
+    start = perf_counter()
+    warehouse = publish_data(resource, pipeline, env, orders=sales.orders)
+    pool = ControlPool(settlement_dsn, size=1)
+    pool.open()
+    try:
+        worker = DeliveryWorker(pool.uow, max_parts=parts)
+        log(f"orders={sales.orders} actors={8 + len(ACTORS)} worker_max_parts={parts}")
+        asyncio.run(_reconcile(warehouse, pipeline, env, sales, worker, log))
+        end = perf_counter()
+        check_effects(isolated[0], sales)
+        log(
+            f"receipts={2 * sales.parts} late_events=1 independently_checked_s={perf_counter() - end:.3f}"
+        )
+        log(
+            f"verified_orders={sales.orders} verified_events={sales.orders * 2} total_s={end - start:.3f}"
+        )
+    finally:
+        pool.close()
 
 
 async def _reconcile(
-    warehouse: WarehouseReadOnlyExecutor, pipeline: Pipeline, env: dict[str, str]
+    warehouse: WarehouseReadOnlyExecutor,
+    pipeline: Pipeline,
+    env: dict[str, str],
+    sales: SalesMonth,
+    consumer: DeliveryWorker,
+    log: Callable[[str], None],
 ) -> None:
     owner = person("asset_manager", "asset-owner:" + pipeline.asset.asset_id)
-    employee = person("finance_reconciliation", "report-exporter")
+    employee = person("finance_reconciliation", "report-exporter", "finance-analyst")
     with control_uow() as tx:
         template = policy().model_copy(
             update={
@@ -95,7 +136,8 @@ async def _reconcile(
         tx.rbac_policies.create(template, audit=audit("create_template"))
         tx.commit()
     sessions = SharedSessions(control_uow, lambda: MINTER)
-    actors = [employee, MANAGER, owner, COMPLIANCE, ADMIN, HANDLER, PUBLISHER, REVIEWER]
+    actors = [employee, MANAGER, owner, COMPLIANCE, ADMIN, HANDLER, PUBLISHER, REVIEWER, *ACTORS]
+    assert len({p.principal_id for p in actors}) == len(actors) == 13
     auth = {
         p.principal_id: {"Authorization": "Bearer " + sessions.issue(p).access_token}
         for p in actors
@@ -194,7 +236,8 @@ async def _reconcile(
                     {"expected_version": version, "action": "APPROVE", "reason": "核对范围及用途"},
                 )
             assert (await read(grant))["state"] == "ACTIVE"
-            assert (await read(report))["amount_cents"] == 20000
+            assert (await read(report))["amount_cents"] == sales.gross
+            log(f"approvals=3 grant=ACTIVE before_cents={sales.gross}")
             await write(employee, report + "/subscriptions", {"frequency": "PUBLISHED"})
             ask = {
                 "question": "九月销售额和制度口径",
@@ -204,7 +247,8 @@ async def _reconcile(
             }
             result = await write(employee, "assistant/query", ask)
             assert (
-                result["status"] == "OK" and Decimal(str(result["sql_panel"]["rows"][0][0])) == 200
+                result["status"] == "OK"
+                and Decimal(str(result["sql_panel"]["rows"][0][0])) * 100 == sales.gross
             )
             assert result["conflict_alerts"] and not result["web_invoked"] and len(calls) == 1
             assert (await read("ai/usage"))["user_spent"] == 67
@@ -229,12 +273,13 @@ async def _reconcile(
             )
             await asyncio.to_thread(drain)
             assert (await read(ticket))["state"] == "READY"
-            assert (await read(report))["amount_cents"] == 20000
+            assert (await read(report))["amount_cents"] == sales.gross
             await write(PUBLISHER, ticket + "/release", RELEASE.model_dump())
             await asyncio.to_thread(drain)
             assert (await read(ticket))["state"] == "RESOLVED"
-            assert (await read(report))["amount_cents"] == 18000
-            assert (await read(report + "/versions/1"))["amount_cents"] == 20000
+            assert (await read(report))["amount_cents"] == sales.net
+            assert (await read(report + "/versions/1"))["amount_cents"] == sales.gross
+            log(f"ticket=RESOLVED versions=2 corrected_cents={sales.net}")
             assert (
                 sum(n["kind"] == "REPORT_NOTICE" for n in await read("notices?domain=sales")) == 1
             )
@@ -242,18 +287,37 @@ async def _reconcile(
                 n for n in await read("notices?domain=sales") if n["kind"] == "REPORT_DELIVERY"
             ]
             notice = "report-deliveries/" + delivery["record_id"]
-            assert (await read(notice))["edition"]["amount_cents"] == 18000
+            assert (await read(notice))["edition"]["amount_cents"] == sales.net
             await write(employee, notice + "/ack", {})
             assert (await read(notice))["acknowledged"]
             export = await write(employee, report + "/versions/2/exports", purpose, 202)
             file = "exports/" + export["entity_id"] + "/file"
             worker = ExportWorker(control_uow, data, ExportCipher.from_env(AUTH))
-            assert await worker.tick()
-            assert await worker.tick()
+            for _ in range(sales.pages + 1):
+                assert await worker.tick()
             response = await client.get(file, headers=auth[employee.principal_id])
-            assert response.status_code == 200 and response.content == (
-                HEADER + b"1,12000,1200,10800,10800\r\n2,8000,800,7200,7200\r\n"
+            assert response.status_code == 200
+            assert hashlib.sha256(response.content).hexdigest() == sales.export_hash()
+            assert response.content.count(b"\r\n") == sales.orders + 1
+            log(f"acknowledged=1 exported={sales.orders} file_verified=1")
+            book, manifest = await Journey(client, auth, employee, consumer, sales, log).run(
+                export["entity_id"]
             )
+            assert book.endswith(report.split("/")[-1])
+            protected = (
+                book,
+                book + "/closings/1",
+                book + "/orders/1",
+                book + "/postings?order_id=2",
+                manifest,
+                manifest + "/parts/1/receipt",
+            )
+            for route in protected:
+                await read(route)
+            journal = await read(book + "/postings?order_id=2")
+            assert len(journal) == 3
+            (late,) = [r for r in journal if r["entry"]["event_id"] == "late-bank-return"]
+            assert late["period"] == "2026-10" and late["entry"]["amount_cents"] == 50
             await write(
                 owner,
                 grant + "/decisions",
@@ -267,5 +331,8 @@ async def _reconcile(
             )
             assert denied.status_code == 403 and "content-range" not in denied.headers
             await read(report, 403)
+            for route in protected:
+                await read(route, 403)
             assert (await write(employee, "assistant/query", ask))["status"] == "DENIED"
+            log("revoke=OK reports=403 files=403 ledger=403 receipt=403 model_calls=1")
             assert len(calls) == 1 and (await read("ai/usage"))["user_spent"] == 67

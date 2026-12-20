@@ -74,7 +74,7 @@ export-corpus:
 
 .PHONY: test-backend test-disposable benchmark-exports
 test-backend:
-	$(UV_RUN_OFFLINE) pytest -q tests/stage7 tests/stage8 tests/stage9 tests/stage10 tests/stage11 tests/stage12 tests/stage13 tests/stage14 tests/stage15 tests/stage16 tests/stage17 tests/stage18
+	$(UV_RUN_OFFLINE) pytest -q tests/stage7 tests/stage8 tests/stage9 tests/stage10 tests/stage11 tests/stage12 tests/stage13 tests/stage14 tests/stage15 tests/stage16 tests/stage17 tests/stage18 tests/stage19
 
 test-disposable:
 	$(UV_RUN_OFFLINE) python -m scripts.run_disposable_integration
@@ -126,6 +126,16 @@ benchmark-verifier:
 
 benchmark-quarter-legacy:
 	ATLAS_TEST_PERIOD_ORDERS=$(PERIOD_ORDERS) $(UV_RUN_OFFLINE) python -m scripts.run_settlement_baseline
+
+.PHONY: finance-journey benchmark-journey
+JOURNEY_ORDERS ?= 10003
+JOURNEY_ROUNDS ?= 3
+finance-journey:
+	$(UV_RUN_OFFLINE) python -m scripts.run_finance_journey --orders "$(JOURNEY_ORDERS)"
+
+benchmark-journey:
+	$(UV_RUN_OFFLINE) python -m scripts.run_finance_journey --orders "$(JOURNEY_ORDERS)" \
+		--compare --rounds "$(JOURNEY_ROUNDS)"
 
 .PHONY: benchmark-quarter-rotations
 ROTATION_ORDERS ?= 10003

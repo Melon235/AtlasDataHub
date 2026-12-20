@@ -75,6 +75,7 @@ def main() -> int:
     notices = int(env.get("ATLAS_TEST_LANE_NOTICES", "12")) * int(
         env.get("ATLAS_TEST_LANE_ROUNDS", "1")
     )
+    journey = int(env.get("ATLAS_TEST_JOURNEY_ORDERS", "2"))
     large = (
         int(env.get("ATLAS_TEST_EXPORT_ROWS", "100003")) > 125_000
         or finance > 25000
@@ -94,6 +95,7 @@ def main() -> int:
     ]
     if (
         recovery
+        or journey > 10000
         or quarter > 25000
         or finance > 250_003
         or capacity > 125_000
@@ -185,7 +187,7 @@ def main() -> int:
             env=env,
             # Whole pytest process only. Database statement limits remain unchanged.
             timeout=28800
-            if quarter > 25000
+            if quarter > 25000 or journey > 10000
             else 3600
             if finance > 250_003 or soak > 120 or notices > 1000
             else 1800

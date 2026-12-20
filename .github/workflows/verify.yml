@@ -1,0 +1,45 @@
+name: Backend verification
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install locked dependencies
+        run: |
+          python -m pip install uv==0.12.8
+          uv sync --frozen
+      - name: Offline checks without a model key or Docker endpoint
+        env:
+          DOCKER_HOST: unix:///tmp/no-docker.sock
+          HF_HUB_OFFLINE: '1'
+          UV_OFFLINE: '1'
+        run: make verify
+      - name: Prepare disposable database and cache images
+        run: |
+          docker pull postgres:17.8-alpine
+          docker pull redis:8.2.10-alpine
+      - name: Exercise database transactions, month close and recovery
+        env:
+          UV_OFFLINE: '1'
+        run: |
+          make test-disposable
+          make test-recovery
+          make finance-journey JOURNEY_ORDERS=1003

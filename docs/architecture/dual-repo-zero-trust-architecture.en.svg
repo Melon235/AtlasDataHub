@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 465" role="img" aria-labelledby="title desc" lang="en" font-family="system-ui, PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+  <title id="title">AtlasDataHub architecture</title>
+  <desc id="desc">Both portals use the control plane. Questions can read published tables and retrieve local documents from AtlasRAG. Dagster publishes data, and the sync process ingests documents from a shared directory.</desc>
+  <defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#56758a"/></marker></defs>
+  <rect x="1" y="1" width="758" height="463" rx="10" fill="#f5f8fa" stroke="#d5dfe5"/>
+  <text x="25" y="39" font-size="25" font-weight="650" fill="#19364a">AtlasDataHub architecture</text>
+  <rect x="24" y="56" width="344" height="66" rx="10" fill="#fff" stroke="#c1ced8"/>
+  <rect x="392" y="56" width="344" height="66" rx="10" fill="#fff" stroke="#c1ced8"/>
+  <text x="40" y="83" font-size="20" font-weight="650" fill="#19364a">Analyst workspace</text>
+  <text x="40" y="107" font-size="16" font-weight="400" fill="#19364a">Questions, citations and lineage</text>
+  <text x="408" y="83" font-size="20" font-weight="650" fill="#19364a">Governance console</text>
+  <text x="408" y="107" font-size="16" font-weight="400" fill="#19364a">Catalog, publication and policy updates</text>
+  <path d="M196 122v17" fill="none" stroke="#56758a" stroke-width="2" marker-end="url(#arrow)"/>
+  <path d="M564 122v17" fill="none" stroke="#56758a" stroke-width="2" marker-end="url(#arrow)"/>
+  <rect x="24" y="144" width="712" height="75" rx="10" fill="#203e56" stroke="#203e56"/>
+  <text x="40" y="175" font-size="21" font-weight="650" fill="#fff">AtlasDataHub control plane</text>
+  <text x="40" y="202" font-size="17" font-weight="400" fill="#e4eef5">FastAPI auth and audit · metric catalog · LangGraph orchestration</text>
+  <path d="M196 219v21" fill="none" stroke="#56758a" stroke-width="2" marker-end="url(#arrow)"/>
+  <path d="M564 219v21" fill="none" stroke="#56758a" stroke-width="2" marker-end="url(#arrow)"/>
+  <rect x="24" y="245" width="344" height="102" rx="10" fill="#fff" stroke="#afc6d5"/>
+  <rect x="392" y="245" width="344" height="102" rx="10" fill="#e4f3ed" stroke="#9abfb3"/>
+  <text x="40" y="276" font-size="20" font-weight="650" fill="#19364a">Data MCP</text>
+  <text x="40" y="304" font-size="16" font-weight="400" fill="#19364a">PolicyCompiler checks read-only SQL</text>
+  <text x="40" y="329" font-size="16" font-weight="400" fill="#19364a">Row filters and bounded results</text>
+  <text x="408" y="276" font-size="20" font-weight="650" fill="#19364a">AtlasRAG · local retrieval</text>
+  <text x="408" y="304" font-size="16" font-weight="400" fill="#19364a">Call search_domain_docs via MCP</text>
+  <text x="408" y="329" font-size="16" font-weight="400" fill="#19364a">Document ACLs and local citations</text>
+  <path d="M196 380v-28" fill="none" stroke="#56758a" stroke-width="2" marker-end="url(#arrow)"/>
+  <path d="M564 380v-28" fill="none" stroke="#56758a" stroke-width="2" marker-end="url(#arrow)"/>
+  <rect x="24" y="384" width="344" height="61" rx="10" fill="#edf2f6" stroke="#c5d3dc"/>
+  <rect x="392" y="384" width="344" height="61" rx="10" fill="#edf5f1" stroke="#c5d8cf"/>
+  <text x="40" y="409" font-size="17" font-weight="650" fill="#19364a">Warehouse publications</text>
+  <text x="40" y="432" font-size="16" font-weight="400" fill="#19364a">Dagster masking and quality checks</text>
+  <text x="408" y="409" font-size="17" font-weight="650" fill="#19364a">Policy documents</text>
+  <text x="408" y="432" font-size="16" font-weight="400" fill="#19364a">Shared directory → atlasrag sync</text>
+</svg>

@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 622" lang="zh-CN" role="img" aria-labelledby="title desc" font-family="system-ui, PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+  <title id="title">并发上传时，流水多久能入账？</title>
+  <desc id="desc">每轮 12 万笔合成流水，两个 API 进程与两个消费者。每组四轮，读请求每轮 450 次。</desc>
+  <rect width="1000" height="622" rx="16" fill="#f3f7fa"/>
+  <text x="36" y="34" font-size="14" font-weight="700" fill="#087369" text-anchor="start">ATLASDATAHUB</text>
+  <text x="964" y="34" font-size="14" font-weight="500" fill="#395a73" text-anchor="end">STAGE 17 / 18　单机合成实验</text>
+  <text x="36" y="77" font-size="29" font-weight="700" fill="#123047" text-anchor="start">并发上传时，流水多久能入账？</text>
+  <text x="36" y="109" font-size="17" font-weight="500" fill="#395a73" text-anchor="start">每轮 12 万笔合成流水，两个 API 进程与两个消费者。每组四轮，读请求每轮 450 次。</text>
+  <rect x="32" y="135" width="936" height="228" rx="12" fill="#fff" stroke="#cddce6"/>
+  <text x="52" y="169" font-size="18" font-weight="700" fill="#123047" text-anchor="start">6 个上传客户端</text>
+  <text x="245" y="169" font-size="16" font-weight="500" fill="#395a73" text-anchor="start">最终入账（笔/秒）</text>
+  <text x="739" y="169" font-size="16" font-weight="500" fill="#395a73" text-anchor="end">入账 P95</text>
+  <text x="946" y="169" font-size="16" font-weight="500" fill="#395a73" text-anchor="end">读成功 / 请求</text>
+  <path d="M52 183H946" stroke="#dbe4ec"/>
+  <text x="52" y="216" font-size="17" font-weight="700" fill="#647b8f" text-anchor="start">17 · 单批基线</text>
+  <rect x="245" y="203" width="225.00" height="14" rx="3" fill="#e6eef4"/>
+  <rect x="245" y="203" width="113.84" height="14" rx="3" fill="#647b8f"/>
+  <text x="576" y="216" font-size="18" font-weight="700" fill="#647b8f" text-anchor="end">1,011.90</text>
+  <text x="739" y="216" font-size="18" font-weight="500" fill="#123047" text-anchor="end">102.99 s</text>
+  <text x="946" y="216" font-size="18" font-weight="500" fill="#123047" text-anchor="end">1,775 / 1,800</text>
+  <text x="52" y="257" font-size="17" font-weight="700" fill="#3572a6" text-anchor="start">18 · 租户单批</text>
+  <rect x="245" y="244" width="225.00" height="14" rx="3" fill="#e6eef4"/>
+  <rect x="245" y="244" width="146.99" height="14" rx="3" fill="#3572a6"/>
+  <text x="576" y="257" font-size="18" font-weight="700" fill="#3572a6" text-anchor="end">1,306.61</text>
+  <text x="739" y="257" font-size="18" font-weight="500" fill="#123047" text-anchor="end">81.11 s</text>
+  <text x="946" y="257" font-size="18" font-weight="500" fill="#123047" text-anchor="end">1,800 / 1,800</text>
+  <text x="52" y="298" font-size="17" font-weight="700" fill="#3572a6" text-anchor="start">18 · 按账本合批</text>
+  <rect x="245" y="285" width="225.00" height="14" rx="3" fill="#e6eef4"/>
+  <rect x="245" y="285" width="188.47" height="14" rx="3" fill="#3572a6"/>
+  <text x="576" y="298" font-size="18" font-weight="700" fill="#3572a6" text-anchor="end">1,675.33</text>
+  <text x="739" y="298" font-size="18" font-weight="500" fill="#123047" text-anchor="end">66.86 s</text>
+  <text x="946" y="298" font-size="18" font-weight="500" fill="#123047" text-anchor="end">1,800 / 1,800</text>
+  <text x="52" y="339" font-size="17" font-weight="700" fill="#087369" text-anchor="start">18 · 按租户合批</text>
+  <rect x="245" y="326" width="225.00" height="14" rx="3" fill="#e6eef4"/>
+  <rect x="245" y="326" width="194.98" height="14" rx="3" fill="#087369"/>
+  <text x="576" y="339" font-size="18" font-weight="700" fill="#087369" text-anchor="end">1,733.15</text>
+  <text x="739" y="339" font-size="18" font-weight="500" fill="#123047" text-anchor="end">62.98 s</text>
+  <text x="946" y="339" font-size="18" font-weight="500" fill="#123047" text-anchor="end">1,787 / 1,800</text>
+  <rect x="32" y="380" width="936" height="150" rx="12" fill="#fff" stroke="#cddce6"/>
+  <text x="52" y="414" font-size="18" font-weight="700" fill="#123047" text-anchor="start">32 个上传客户端</text>
+  <text x="245" y="414" font-size="16" font-weight="500" fill="#395a73" text-anchor="start">上传限流次数 / 尝试数</text>
+  <text x="576" y="414" font-size="16" font-weight="500" fill="#395a73" text-anchor="end">笔/秒</text>
+  <text x="739" y="414" font-size="16" font-weight="500" fill="#395a73" text-anchor="end">入账 P95</text>
+  <text x="946" y="414" font-size="16" font-weight="500" fill="#395a73" text-anchor="end">读成功 / 请求</text>
+  <path d="M52 428H946" stroke="#dbe4ec"/>
+  <text x="52" y="461" font-size="17" font-weight="700" fill="#647b8f" text-anchor="start">17 · 单批基线</text>
+  <text x="245" y="461" font-size="18" font-weight="500" fill="#87501c" text-anchor="start">1,037 / 3,438</text>
+  <text x="576" y="461" font-size="18" font-weight="700" fill="#647b8f" text-anchor="end">1,080.93</text>
+  <text x="739" y="461" font-size="18" font-weight="500" fill="#123047" text-anchor="end">94.07 s</text>
+  <text x="946" y="461" font-size="18" font-weight="500" fill="#123047" text-anchor="end">1,252 / 1,800</text>
+  <text x="52" y="502" font-size="17" font-weight="700" fill="#087369" text-anchor="start">18 · 按租户合批</text>
+  <text x="245" y="502" font-size="18" font-weight="500" fill="#87501c" text-anchor="start">1,231 / 3,631</text>
+  <text x="576" y="502" font-size="18" font-weight="700" fill="#087369" text-anchor="end">1,675.41</text>
+  <text x="739" y="502" font-size="18" font-weight="500" fill="#123047" text-anchor="end">64.26 s</text>
+  <text x="946" y="502" font-size="18" font-weight="500" fill="#123047" text-anchor="end">1,800 / 1,800</text>
+  <text x="36" y="566" font-size="16" font-weight="500" fill="#395a73" text-anchor="start">吞吐与入账 P95 取四轮中位数，读写计数为四轮合计。横条以 0 至 2,000 笔/秒为尺度。</text>
+  <text x="36" y="595" font-size="16" font-weight="500" fill="#395a73" text-anchor="start">从首次上传计至入账提交，包含重试。读请求不重试。查询预热，制度和模型采用固定响应。</text>
+</svg>
